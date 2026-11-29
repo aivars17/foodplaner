@@ -104,7 +104,7 @@ class ChatThread {
     required this.version,
   });
 
-  /// "<planId>:week" or "<planId>:day3".
+  /// `<planId>:week` or `<planId>:day3`.
   static String idFor(String planId, int? day) =>
       day == null ? '$planId:week' : '$planId:day$day';
 
