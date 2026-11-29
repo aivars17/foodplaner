@@ -49,7 +49,7 @@ class PromptBuilder {
     final system = [
       'Tu — profesionalus mitybos planuotojas. Atsakink TIK vienu galiojančiu JSON objektu.',
       'JSON struktūra:',
-      r'{"meals":[{"dayOfWeek":0,"mealType":"dinner","dishes":[{"kind":"main|side","name":"","covers":4,"recipe":{"ingredients":[{"name":"","amount":"","unit":"","storeCategory":""}],"steps":[""]}],"notes":""}]}]}',
+      r'{"meals":[{"dayOfWeek":0,"mealType":"dinner","dishes":[{"kind":"main|side","name":"","covers":4,"kcal":450,"recipe":{"ingredients":[{"name":"","amount":"","unit":"","storeCategory":""}],"steps":[""]}],"notes":""}]}]}',
       'Taisyklės:',
       '- dayOfWeek: 0=pradžia (pvz. pirmadienis) ... ${days - 1}.',
       '- Kiekvienam valgio laikui duok 1 pagrindinį patiekalą (kind="main") ir 2 garnyrų variantus (kind="side").',
@@ -57,6 +57,7 @@ class PromptBuilder {
       '- ingredientų unit naudoju: "g", "kg", "ml", "l", "tsk.", "vnt.", "sv.".',
       '- "storeCategory" vienas iš: "Daržovės","Mėsos","Saldyklevė","Drovė / Prieskoniai","Kita".',
       '- "steps" — aiškūs, trumpi ruošimo žingsniai lietuviškai.',
+      _kcalRule,
     ].join('\n');
 
     final user = [
@@ -122,13 +123,14 @@ class PromptBuilder {
     final system = [
       'Tu — profesionalus mitybos planuotojas. Atsakyk TIK vienu galiojančiu JSON objektu.',
       'JSON struktūra:',
-      r'{"meals":[{"mealType":"dinner","dishes":[{"kind":"main","name":"","covers":1,"recipe":{"ingredients":[{"name":"","amount":"","unit":"","storeCategory":""}],"steps":[""]},"notes":""}]}]}',
+      r'{"meals":[{"mealType":"dinner","dishes":[{"kind":"main","name":"","covers":1,"kcal":450,"recipe":{"ingredients":[{"name":"","amount":"","unit":"","storeCategory":""}],"steps":[""]},"notes":""}]}]}',
       'Taisyklės:',
       '- Kiekvienam valgio laikui vienas pagrindinis patiekalas (kind="main"), covers=$covers.',
       '- Kiekvienas ingredientas su kiekiu: amount — skaičius, unit vienas iš "g","kg","ml","l","a. š.","v. š.","vnt.","skilt.". Prieskoniams galima amount="" ir unit="pagal skonį".',
       '- "storeCategory" vienas iš: "Daržovės","Mėsa ir žuvis","Pieno produktai","Kruopos ir makaronai","Prieskoniai","Kita".',
       '- "steps" — numeruoti nereikia; vienas veiksmas žingsnyje, liepiamąja nuosaka lietuviškai.',
       '- "mealType" — tiksliai vienas iš: ${mealTypes.join(", ")} (angliškai, kaip užklausoje; neversk į lietuvių kalbą).',
+      _kcalRule,
     ].join('\n');
     final plannedLines = [
       for (final e in planned.entries) '- ${e.key}: ${e.value}',
@@ -155,6 +157,11 @@ class PromptBuilder {
     return Prompt(
         system: system, user: user, json: true, schema: daySchema(mealTypes));
   }
+
+  /// Same wording everywhere a dish is written, so kcal always means one
+  /// portion (the app multiplies by "covers" for the family).
+  static const _kcalRule =
+      '- "kcal" — VIENOS porcijos kalorijos (kcal), apytikslis sveikas skaičius pagal ingredientų kiekius.';
 
   // --- JSON schemas (structured outputs) ---
 
@@ -201,6 +208,7 @@ class PromptBuilder {
             'kind': _enum(const ['main', 'side']),
             'name': _str,
             'covers': {'type': 'integer'},
+            'kcal': {'type': 'integer'},
             'recipe': _obj({
               'ingredients': _arr(_obj({
                 'name': _str,
@@ -232,10 +240,11 @@ class PromptBuilder {
   }) {
     final system = [
       'Tu — profesionalus virtuvės patarėjas. Atsakink TIK vienu galiojančiu JSON objektu.',
-      'Struktūra: {"kind":"main","name":"","covers":$covers,"recipe":{"ingredients":[{"name":"","amount":"","unit":"","storeCategory":""}],"steps":[""]},"notes":""}.',
+      'Struktūra: {"kind":"main","name":"","covers":$covers,"kcal":450,"recipe":{"ingredients":[{"name":"","amount":"","unit":"","storeCategory":""}],"steps":[""]},"notes":""}.',
       '- "covers" turi būti $covers.',
       '- ingredientų unit: "g","kg","ml","l","tsk.","vnt.","sv.".',
       '- "steps" — aiškūs ruošimo žingsniai lietuviškai.',
+      _kcalRule,
     ].join('\n');
 
     final user = [
@@ -253,7 +262,7 @@ class PromptBuilder {
   Prompt sideVariants({required String mainName, int count = 2}) {
     final system = [
       'Atsakink TIK vienu galiojančiu JSON masyvu.',
-      'Kiekvienas elementas: {"kind":"side","name":"","covers":1,"recipe":{"ingredients":[{"name":"","amount":"","unit":"","storeCategory":""}],"steps":[""]}}.',
+      'Kiekvienas elementas: {"kind":"side","name":"","covers":1,"kcal":150,"recipe":{"ingredients":[{"name":"","amount":"","unit":"","storeCategory":""}],"steps":[""]}}.',
     ].join('\n');
     final user = [
       'Sugeneruok $count skirtingų garnyrų variantų patiekalui: "$mainName".',

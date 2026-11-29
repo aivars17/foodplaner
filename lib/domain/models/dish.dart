@@ -11,6 +11,10 @@ class Dish {
   final Recipe recipe;
   final String? notes;
 
+  /// Calories of ONE portion (kcal), or null when unknown. The dish feeds
+  /// [covers] people, so the whole dish is `kcal × covers`.
+  final int? kcal;
+
   /// Sync fields. For embedded dishes these mirror the owning meal.
   final String updatedAt;
   final int version;
@@ -22,9 +26,22 @@ class Dish {
     required this.covers,
     this.recipe = const Recipe(),
     this.notes,
+    this.kcal,
     required this.updatedAt,
     required this.version,
   });
+
+  /// Reads kcal per portion from stored JSON, the editor or AI output:
+  /// null when missing, zero, negative or not a number ("450" and 450.0
+  /// both give 450). Capped at 5000 so a typo cannot wreck the day sum.
+  static int? parseKcal(dynamic v) {
+    final s = v?.toString().trim() ?? '';
+    final int? n = v is num
+        ? v.round()
+        : (int.tryParse(s) ?? double.tryParse(s.replaceAll(',', '.'))?.round());
+    if (n == null || n <= 0) return null;
+    return n > 5000 ? 5000 : n;
+  }
 
   bool get isMain => kind == 'main';
   bool get isSide => kind == 'side';
@@ -35,6 +52,7 @@ class Dish {
     int? covers,
     Recipe? recipe,
     String? notes,
+    int? kcal,
     String? updatedAt,
     int? version,
   }) {
@@ -45,6 +63,7 @@ class Dish {
       covers: covers ?? this.covers,
       recipe: recipe ?? this.recipe,
       notes: notes ?? this.notes,
+      kcal: kcal ?? this.kcal,
       updatedAt: updatedAt ?? this.updatedAt,
       version: version ?? this.version,
     );
@@ -57,6 +76,7 @@ class Dish {
         'covers': covers,
         'recipe': recipe.toJson(),
         'notes': notes,
+        'kcal': kcal,
         'updatedAt': updatedAt,
         'version': version,
       };
@@ -70,6 +90,7 @@ class Dish {
             ? Recipe.fromJson(Map<String, dynamic>.from(j['recipe'] as Map))
             : const Recipe(),
         notes: j['notes']?.toString(),
+        kcal: parseKcal(j['kcal']),
         updatedAt: (j['updatedAt'] ?? '').toString(),
         version: (j['version'] ?? 0) as int,
       );

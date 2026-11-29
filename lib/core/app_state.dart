@@ -12,6 +12,7 @@ import '../domain/models/meal_plan.dart';
 import '../domain/models/shopping_list.dart';
 import '../domain/services/ai_parser.dart';
 import '../domain/services/coverage_service.dart';
+import '../domain/services/kcal_service.dart';
 import '../domain/services/prompt_builder.dart';
 import '../domain/services/shopping_list_service.dart';
 
@@ -41,6 +42,7 @@ class AppStore extends ChangeNotifier {
   final AiClient? _ai;
   final AppConfig config;
   final CoverageService coverage = const CoverageService();
+  final KcalService kcal = const KcalService();
   final ShoppingListService shopping = const ShoppingListService();
   final PromptBuilder prompts = const PromptBuilder();
   final AiParser parser = AiParser();
@@ -323,6 +325,12 @@ class AppStore extends ChangeNotifier {
     if (!detailed) return DayStatus.waiting;
     return _editedDays.contains(day) ? DayStatus.edited : DayStatus.ready;
   }
+
+  /// kcal of [day] in the active plan: whole family and per person.
+  DayKcal dayKcal(int day) => kcal.forMeals(
+        currentPlan?.mealsForDay(day) ?? const <Meal>[],
+        people: _household.memberCount,
+      );
 
   /// Replace the household's "already have" products.
   Future<void> savePantry(List<String> items) =>

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../core/app_state.dart';
 import '../../domain/models/dish.dart';
 import '../../domain/models/ingredient.dart';
+import '../../domain/services/kcal_service.dart';
 import '../theme/app_theme.dart';
 
 // Widgets of the "Savaitės stalas" design system (Flutter side). Names follow
@@ -523,7 +524,10 @@ class WeekOutlineDay {
   final int day;
   final List<String> dishes;
   final DayStatus status;
-  const WeekOutlineDay(this.day, this.dishes, this.status);
+
+  /// kcal per person for the day, when any dish has kcal.
+  final int? kcal;
+  const WeekOutlineDay(this.day, this.dishes, this.status, {this.kcal});
 }
 
 /// The short week plan: a row per day with its dishes and status.
@@ -570,6 +574,10 @@ class WeekOutline extends StatelessWidget {
                               overflow: TextOverflow.ellipsis),
                           if (dayDate(weekStart, d.day) case final date?)
                             Text(shortDate(date), style: context.text.bodySmall),
+                          if (d.kcal case final kcal?)
+                            Text('${formatKcal(kcal)} kcal',
+                                style: context.text.bodySmall?.copyWith(
+                                    fontFeatures: const [FontFeature.tabularFigures()])),
                         ],
                       ),
                     ),
@@ -698,6 +706,14 @@ class MealCard extends StatelessWidget {
             runSpacing: Space.s1,
             children: [
               _meta(context, Icons.people_outline, '${dish.covers} porc.'),
+              if (dish.kcal case final kcal?)
+                _meta(
+                  context,
+                  Icons.local_fire_department_outlined,
+                  dish.covers > 1
+                      ? '${formatKcal(kcal)} kcal/porc. · ${formatKcal(kcal * dish.covers)} viso'
+                      : '${formatKcal(kcal)} kcal/porc.',
+                ),
               if (ings.isNotEmpty)
                 _meta(context, Icons.kitchen_outlined, 'Turime $have iš ${ings.length}'),
             ],
