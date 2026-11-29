@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import 'config/app_config.dart';
+import 'config/connections.dart';
 import 'local/document_store.dart';
 import '../core/network/ollama_client.dart';
 import '../core/network/sync_client.dart';
@@ -38,8 +41,9 @@ class AppStore extends ChangeNotifier {
   static const defaultMealTypes = ['breakfast', 'lunch', 'dinner'];
 
   final LocalDocumentStore _docs;
-  final SyncClient? _sync;
-  final AiClient? _ai;
+  SyncClient? _sync;
+  StreamSubscription<DocChange>? _syncSub;
+  AiClient? _ai;
   final AppConfig config;
   final CoverageService coverage = const CoverageService();
   final KcalService kcal = const KcalService();
@@ -64,12 +68,59 @@ class AppStore extends ChangeNotifier {
     AiClient? ai,
   })  : _docs = docs,
         _sync = sync,
-        _ai = ai;
+        _ai = ai {
+    // Remote changes from the sync server flow straight into the store.
+    _syncSub = sync?.remoteChanges.listen(applyRemoteChange);
+  }
 
   MealPlan? get activePlan => currentPlan;
 
   /// Whether AI helpers can be used at all on this device.
   bool get aiConfigured => _ai != null;
+
+  /// Which AI backend is in use right now (null when AI is off).
+  AiMode? get aiMode => _ai?.mode;
+
+  /// The model the AI client talks to (null when AI is off).
+  String? get aiModel => _ai?.model;
+
+  /// The sync server in use, or null when sync is off.
+  String? get syncServerUrl => _sync?.baseUrl;
+
+  /// Re-reads the per-device settings and swaps the AI and sync clients, so
+  /// a change in Settings (Ollama ↔ Claude, key, model, server) applies at
+  /// once instead of after a restart. A request already running finishes on
+  /// the client it started with.
+  Future<void> reloadConnections() async {
+    _ai = await buildAiClient(config);
+
+    final url = (await config.getServerUrl())?.trim() ?? '';
+    if (url != (_sync?.baseUrl ?? '')) {
+      final old = _sync;
+      await _syncSub?.cancel();
+      _syncSub = null;
+      _sync = null;
+      if (old != null) await old.close();
+      if (url.isNotEmpty) {
+        final next = SyncClient(baseUrl: url);
+        try {
+          next.connect();
+          _sync = next;
+          _syncSub = next.remoteChanges.listen(applyRemoteChange);
+        } catch (e) {
+          debugPrint('Sync connect failed: $e');
+        }
+      }
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _syncSub?.cancel();
+    _sync?.close();
+    super.dispose();
+  }
 
   HouseholdSettings get _household =>
       household ?? const HouseholdSettings(updatedAt: '0', version: 0);
