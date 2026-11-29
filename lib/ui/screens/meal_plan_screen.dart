@@ -7,6 +7,7 @@ import '../../domain/models/meal_plan.dart';
 import '../../domain/services/kcal_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/stalas.dart';
+import 'chat_screen.dart' show openChat;
 import 'dish_editor_screen.dart';
 import 'new_plan_screen.dart';
 
@@ -245,6 +246,10 @@ class _ProgressBanner extends StatelessWidget {
   }
 }
 
+/// "Pokalbis apie dieną (4)" — the count shows a chat already has messages.
+String _chatLabel(String label, int messages) =>
+    messages == 0 ? label : '$label ($messages)';
+
 class _WeekView extends StatelessWidget {
   final AppStore store;
   final MealPlan plan;
@@ -289,6 +294,14 @@ class _WeekView extends StatelessWidget {
           AiButton(
             label: 'Sukurti receptus likusioms dienoms ($waiting)',
             onPressed: () => store.generateAllDays(),
+          ),
+        ],
+        if (store.aiConfigured) ...[
+          const SizedBox(height: Space.s2),
+          OutlinedButton.icon(
+            onPressed: () => openChat(context),
+            icon: const Icon(Icons.forum_outlined, size: 18),
+            label: Text(_chatLabel('Pokalbis apie savaitę', store.chatMessages().length)),
           ),
         ],
       ],
@@ -353,6 +366,11 @@ class _DayView extends StatelessWidget {
               AiButton(
                 label: 'Koreguoti su AI',
                 onPressed: store.aiRunning ? null : () => _correct(context, title),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => openChat(context, day: day),
+                icon: const Icon(Icons.forum_outlined, size: 18),
+                label: Text(_chatLabel('Pokalbis apie dieną', store.chatMessages(day: day).length)),
               ),
             ],
           ),
