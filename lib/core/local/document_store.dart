@@ -99,7 +99,7 @@ class LocalDocumentStore {
   bool upsert(DocEntity e) {
     final key = DocEntity.key(e.type, e.id);
     final existing = _entities[key];
-    if (existing != null && existing.updatedAt > e.updatedAt) {
+    if (existing != null && existing.updatedAt.compareTo(e.updatedAt) > 0) {
       return false; // stale
     }
     _entities[key] = e;
@@ -141,7 +141,7 @@ class LocalDocumentStore {
   List<DocChange> changesSince(String since) {
     if (since.isEmpty) return List.of(_changelog);
     return _changelog
-        .where((c) => c.updatedAt > since)
+        .where((c) => c.updatedAt.compareTo(since) > 0)
         .toList();
   }
 
@@ -154,9 +154,11 @@ class LocalDocumentStore {
     final raw = await f.readAsString();
     if (raw.trim().isEmpty) return;
     final j = jsonDecode(raw);
-    final entities = (j['entities'] as Map?).map((k, v) =>
-        MapEntry(k as String, DocEntity.fromJson(Map<String, dynamic>.from(v as Map))));
-    entities?.forEach((k, e) => _entities[k] = e);
+    final entities = (j['entities'] as Map?) ?? const {};
+    entities.forEach((k, v) {
+      _entities[k as String] =
+          DocEntity.fromJson(Map<String, dynamic>.from(v as Map));
+    });
     final changes = (j['changelog'] as List?)?.cast<Map>() ?? const [];
     for (final c in changes) {
       _changelog.add(DocChange.fromJson(Map<String, dynamic>.from(c)));

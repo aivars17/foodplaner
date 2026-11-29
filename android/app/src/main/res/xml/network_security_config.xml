@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FoodPlaner talks plain HTTP to LAN-only services: Ollama
+  (default http://192.168.8.109:11434) and the optional sync server. Both
+  addresses are user-configurable in Settings, so cleartext is allowed for any
+  host rather than a single IP. Nothing in the app talks to the public internet.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
@@ -14,11 +15,27 @@ import '../domain/services/coverage_service.dart';
 import '../domain/services/prompt_builder.dart';
 import '../domain/services/shopping_list_service.dart';
 
+/// Where a day of the plan stands: shown as "Laukia", "Kuriama", "Paruošta"
+/// or "Pakoreguota" on the day picker and the week outline.
+enum DayStatus { waiting, generating, ready, edited }
+
+/// Thrown by AI-backed operations when no AI client is configured.
+class AiNotConfiguredError extends StateError {
+  AiNotConfiguredError() : super(AppStore.aiNotConfiguredMessage);
+}
+
 /// The central application state. Holds the in-memory mirror of the document
-/// store and orchestrates AI generation, coverage, shopping-list building and
-/// sync. Injected with [LocalDocumentStore], [SyncClient] and [AiClient] so it
-/// can be driven in tests without platform I/O.
+/// store and orchestrates manual editing, AI generation, coverage,
+/// shopping-list building and sync. Injected with [LocalDocumentStore],
+/// [SyncClient] and [AiClient] so it can be driven in tests without platform
+/// I/O. Every feature has a manual path; AI is an optional accelerator.
 class AppStore extends ChangeNotifier {
+  static const aiNotConfiguredMessage =
+      'AI nekonfigūruotas — Nustatymuose pasirinkite Ollama arba Claude '
+      '(su API raktu), arba įveskite rankiniu būdu.';
+
+  static const defaultMealTypes = ['breakfast', 'lunch', 'dinner'];
+
   final LocalDocumentStore _docs;
   final SyncClient? _sync;
   final AiClient? _ai;
@@ -40,15 +57,20 @@ class AppStore extends ChangeNotifier {
 
   AppStore({
     required LocalDocumentStore docs,
-    required AppConfig config,
+    required this.config,
     SyncClient? sync,
     AiClient? ai,
   })  : _docs = docs,
         _sync = sync,
-        _ai = ai,
-        config = config;
+        _ai = ai;
 
   MealPlan? get activePlan => currentPlan;
+
+  /// Whether AI helpers can be used at all on this device.
+  bool get aiConfigured => _ai != null;
+
+  HouseholdSettings get _household =>
+      household ?? const HouseholdSettings(updatedAt: '0', version: 0);
 
   Future<void> load() async {
     final settings = _docs.get('settings', 'default');
@@ -61,111 +83,215 @@ class AppStore extends ChangeNotifier {
         .allOfType('plans')
         .map((e) => MealPlan.fromJson(e.data))
         .toList()
-      ..sort((a, b) => b.weekStart.compareTo(a.weekStart));
+      ..sort(_byNewest);
     final current = plans.firstWhereOrNull((p) => p.isCurrent);
     currentPlan = current ?? (plans.isEmpty ? null : plans.first);
-    if (currentPlan != null) {
-      final sl = _docs.get('shopping_lists', currentPlan!.id);
-      if (sl != null) currentShoppingList = ShoppingList.fromJson(sl.data);
-    }
+    _loadShoppingList();
     notifyListeners();
   }
 
   Future<void> saveHousehold(HouseholdSettings h) async {
-    household = h;
-    await _persist('settings', h);
+    household = h.copyWith(updatedAt: _now(), version: h.version + 1);
+    await _persist('settings', household);
     notifyListeners();
   }
 
-  /// Generate a fresh weekly plan via AI and make it the active plan.
-  Future<MealPlan> generateWeeklyPlan({
+  // --- plans (manual) ---
+
+  /// Create an empty plan with one slot per (day, mealType) and make it the
+  /// active plan. Works with no AI at all.
+  Future<MealPlan> createManualPlan({
     int days = 7,
-    List<String> mealTypes = const ['breakfast', 'lunch', 'dinner'],
+    List<String> mealTypes = defaultMealTypes,
+    String? name,
   }) async {
-    _begin();
-    try {
-      if (_ai == null) throw const StateError('AI nekonfigūruotas');
-      final p = prompts.mealPlan(
-        settings: household ?? const HouseholdSettings(updatedAt: '0', version: 0),
-        days: days,
-        mealTypes: mealTypes,
-      );
-      final raw = await _ai!.generate(p);
-      var plan = parser.parseMealPlan(raw);
-      // Confirm all meals so the shopping list can be built.
-      plan = plan.copyWith(
-        meals:
-            plan.meals.map((m) => m.copyWith(confirmed: true)).toList(),
-        updatedAt: _now(),
-      );
-      plans = [plan, ...plans];
-      currentPlan = plan;
-      await _persist('plans', plan);
-      notifyListeners();
-      return plan;
-    } catch (e) {
-      lastError = e.toString();
-      notifyListeners();
-      rethrow;
-    } finally {
-      _end();
-    }
+    final planId = _uuid.v4();
+    final now = _now();
+    final today = DateTime.now().toIso8601String().substring(0, 10);
+    final meals = <Meal>[
+      for (var day = 0; day < days; day++)
+        for (var i = 0; i < mealTypes.length; i++)
+          Meal(
+            id: _uuid.v4(),
+            planId: planId,
+            dayOfWeek: day,
+            mealType: mealTypes[i],
+            order: i,
+            updatedAt: now,
+            version: 1,
+          ),
+    ];
+    final plan = MealPlan(
+      id: planId,
+      name: name ?? 'Planas $today',
+      weekStart: _mondayOf(DateTime.now()),
+      isCurrent: true,
+      meals: meals,
+      updatedAt: now,
+      version: 1,
+    );
+    await _addAsCurrent(plan);
+    return plan;
   }
 
-  /// Confirm (or unconfirm) a single meal slot.
+  /// Make [planId] the only current plan and load its shopping list.
+  Future<void> setActivePlan(String planId) async {
+    final target = plans.firstWhereOrNull((p) => p.id == planId);
+    if (target == null) return;
+    await _markCurrent(target.id);
+    _loadShoppingList();
+    notifyListeners();
+  }
+
+  /// Delete a plan (and its shopping list). If it was current, the most recent
+  /// remaining plan becomes current.
+  Future<void> deletePlan(String planId) async {
+    final target = plans.firstWhereOrNull((p) => p.id == planId);
+    if (target == null) return;
+    final now = _now();
+    _docs.delete(DocEntity(
+        type: 'plans', id: planId, data: const {}, updatedAt: now, version: target.version + 1));
+    if (_docs.get('shopping_lists', planId) != null) {
+      _docs.delete(DocEntity(
+          type: 'shopping_lists', id: planId, data: const {}, updatedAt: now, version: 1));
+    }
+    plans = plans.where((p) => p.id != planId).toList();
+    if (currentPlan?.id == planId) {
+      currentPlan = null;
+      currentShoppingList = null;
+      if (plans.isNotEmpty) {
+        await _markCurrent(plans.first.id);
+        _loadShoppingList();
+      }
+    }
+    await _docs.save();
+    notifyListeners();
+  }
+
+  /// Rename the active plan.
+  Future<void> renamePlan(String name) async {
+    final plan = currentPlan;
+    if (plan == null || name.trim().isEmpty) return;
+    await _savePlan(plan.copyWith(name: name.trim()));
+  }
+
+  // --- meals (manual) ---
+
+  /// Append an empty meal slot to the active plan.
+  Future<Meal?> addMeal(int dayOfWeek, String mealType) async {
+    final plan = currentPlan;
+    if (plan == null) return null;
+    final dayMeals = plan.mealsForDay(dayOfWeek);
+    final nextOrder = dayMeals.isEmpty
+        ? 0
+        : dayMeals.map((m) => m.order).reduce((a, b) => a > b ? a : b) + 1;
+    final meal = Meal(
+      id: _uuid.v4(),
+      planId: plan.id,
+      dayOfWeek: dayOfWeek,
+      mealType: mealType,
+      order: nextOrder,
+      updatedAt: _now(),
+      version: 1,
+    );
+    await _savePlan(plan.copyWith(meals: [...plan.meals, meal]));
+    return meal;
+  }
+
+  /// Remove a meal slot from the active plan.
+  Future<void> removeMeal(String mealId) async {
+    final plan = currentPlan;
+    if (plan == null) return;
+    await _savePlan(
+        plan.copyWith(meals: plan.meals.where((m) => m.id != mealId).toList()));
+  }
+
+  Meal? findMeal(String mealId) =>
+      currentPlan?.meals.firstWhereOrNull((m) => m.id == mealId);
+
+  /// Confirm (or unconfirm) a single meal slot by (day, mealType).
   Future<void> toggleMealConfirmed(
       int dayOfWeek, String mealType, bool confirmed) async {
     final plan = currentPlan;
     if (plan == null) return;
-    final updated = plan.copyWith(
+    await _savePlan(plan.copyWith(
       meals: plan.meals.map((m) {
         if (m.dayOfWeek == dayOfWeek && m.mealType == mealType) {
           return m.copyWith(confirmed: confirmed, updatedAt: _now());
         }
         return m;
       }).toList(),
-      updatedAt: _now(),
-    );
-    currentPlan = updated;
-    await _persist('plans', updated);
-    notifyListeners();
+    ));
   }
 
-  /// The "plan for the remaining family members" flow: generate a dish for the
-  /// still-uncovered people in this slot and add it to the meal.
-  Future<Dish> generateForRemaining(Meal meal) async {
+  /// Confirm (or unconfirm) one meal slot by id.
+  Future<void> setMealConfirmed(String mealId, bool confirmed) =>
+      _updateMeal(mealId, (m) => m.copyWith(confirmed: confirmed));
+
+  /// Confirm every meal that has at least one dish.
+  Future<void> confirmAllWithDishes() async {
     final plan = currentPlan;
-    final h =
-        household ?? const HouseholdSettings(updatedAt: '0', version: 0);
-    if (_ai == null) throw const StateError('AI nekonfigūruotas');
+    if (plan == null) return;
+    await _savePlan(plan.copyWith(
+      meals: plan.meals
+          .map((m) => m.dishes.isNotEmpty && !m.confirmed
+              ? m.copyWith(confirmed: true, updatedAt: _now())
+              : m)
+          .toList(),
+    ));
+  }
+
+  // --- dishes (manual) ---
+
+  Future<void> addDish(String mealId, Dish dish) =>
+      _updateMeal(mealId, (m) => m.copyWith(dishes: [...m.dishes, dish]));
+
+  Future<void> updateDish(String mealId, Dish dish) => _updateMeal(
+      mealId,
+      (m) => m.copyWith(
+          dishes: m.dishes.map((d) => d.id == dish.id ? dish : d).toList()));
+
+  Future<void> removeDish(String mealId, String dishId) => _updateMeal(
+      mealId,
+      (m) => m.copyWith(
+          dishes: m.dishes.where((d) => d.id != dishId).toList()));
+
+  /// A fresh id for a manually created entity.
+  String newId() => _uuid.v4();
+
+  // --- AI (optional) ---
+
+  /// Generate a fresh weekly plan via AI and make it the active plan.
+  Future<MealPlan> generateWeeklyPlan({
+    int days = 7,
+    List<String> mealTypes = defaultMealTypes,
+  }) async {
+    final ai = _ai;
+    if (ai == null) throw AiNotConfiguredError();
     _begin();
     try {
-      final covers =
-          coverage.analyze(meal, h.memberCount).remainingCovers;
-      if (covers <= 0) {
-        throw const StateError('Šis valgis jau uždengtas visai šeimai');
-      }
-      final p = prompts.dishForRemaining(
-        settings: h,
-        dayOfWeek: meal.dayOfWeek,
-        mealType: meal.mealType,
-        covers: covers,
+      final p = prompts.mealPlan(
+        settings: _household,
+        days: days,
+        mealTypes: mealTypes,
       );
-      final raw = await _ai!.generate(p);
-      final dish = parser.parseDish(raw);
-      final updatedMeal =
-          meal.copyWith(dishes: [...meal.dishes, dish], updatedAt: _now());
-      final updatedPlan = plan!.copyWith(
-        meals:
-            plan!.meals.map((m) => m.id == meal.id ? updatedMeal : m).toList(),
+      final raw = await ai.generate(p);
+      var plan = parser.parseMealPlan(raw);
+      if (plan.meals.isEmpty) {
+        throw StateError('AI grąžino tuščią planą. Bandykite dar kartą.');
+      }
+      // Confirm all meals so the shopping list can be built.
+      plan = plan.copyWith(
+        isCurrent: true,
+        meals: plan.meals
+            .map((m) => m.copyWith(confirmed: m.dishes.isNotEmpty))
+            .toList(),
         updatedAt: _now(),
       );
-      currentPlan = updatedPlan;
-      await _persist('plans', updatedPlan);
-      notifyListeners();
-      return dish;
+      await _addAsCurrent(plan);
+      return plan;
     } catch (e) {
-      lastError = e.toString();
+      lastError = describeError(e);
       notifyListeners();
       rethrow;
     } finally {
@@ -173,20 +299,261 @@ class AppStore extends ChangeNotifier {
     }
   }
 
-  /// Build the shopping list from the active plan's confirmed dishes.
+  // --- AI step by step: outline first, then one day at a time ---
+
+  /// Days whose recipes the AI is writing right now ("Kuriama").
+  final Set<int> _generatingDays = {};
+
+  /// Days re-made by a day correction this session ("Pakoreguota").
+  final Set<int> _editedDays = {};
+
+  bool _detailing = false;
+
+  /// True while any AI work runs (outline, a day, a correction).
+  bool get aiRunning => busy || _generatingDays.isNotEmpty;
+
+  /// The status shown on the day picker and the week outline.
+  DayStatus dayStatus(int day) {
+    if (_generatingDays.contains(day)) return DayStatus.generating;
+    final meals = currentPlan?.mealsForDay(day) ?? const <Meal>[];
+    final withDishes = meals.where((m) => m.dishes.isNotEmpty).toList();
+    if (withDishes.isEmpty) return DayStatus.waiting;
+    final detailed = withDishes.every(
+        (m) => m.dishes.every((d) => d.recipe.ingredients.isNotEmpty));
+    if (!detailed) return DayStatus.waiting;
+    return _editedDays.contains(day) ? DayStatus.edited : DayStatus.ready;
+  }
+
+  /// Replace the household's "already have" products.
+  Future<void> savePantry(List<String> items) =>
+      saveHousehold(_household.copyWith(
+          onHand: items.map((e) => e.trim()).where((e) => e.isNotEmpty).toList()));
+
+  /// Step 1: a short week plan (dish names only), made the active plan.
+  /// Call [generateAllDays] afterwards to write the recipes day by day.
+  Future<MealPlan> generateWeekOutline({
+    List<String> preferences = const [],
+    List<String> mealTypes = defaultMealTypes,
+  }) async {
+    final ai = _ai;
+    if (ai == null) throw AiNotConfiguredError();
+    _begin();
+    try {
+      final raw = await ai.generate(prompts.weekOutline(
+        settings: _household,
+        preferences: preferences,
+        mealTypes: mealTypes,
+      ));
+      var plan =
+          parser.parseWeekOutline(raw, covers: _household.memberCount);
+      if (plan.meals.isEmpty) {
+        throw StateError('AI grąžino tuščią planą. Bandykite dar kartą.');
+      }
+      final monday = _mondayOf(DateTime.now());
+      plan = plan.copyWith(
+        name: 'Savaitė nuo ${_ltDate(monday)}',
+        weekStart: monday,
+        preferences: preferences,
+        isCurrent: true,
+        updatedAt: _now(),
+      );
+      _editedDays.clear();
+      await _addAsCurrent(plan);
+      return plan;
+    } catch (e) {
+      lastError = describeError(e);
+      notifyListeners();
+      rethrow;
+    } finally {
+      _end();
+    }
+  }
+
+  /// Step 2: detail every day that still waits, ONE AT A TIME, so the UI
+  /// shows each day turn "Kuriama" → "Paruošta". Stops at the first error
+  /// (kept in [lastError]); the remaining days stay "Laukia" and can be
+  /// generated one by one.
+  Future<void> generateAllDays() async {
+    if (_detailing) return;
+    _detailing = true;
+    try {
+      for (var day = 0; day < 7; day++) {
+        final plan = currentPlan;
+        if (plan == null) return;
+        if (plan.mealsForDay(day).every((m) => m.dishes.isEmpty)) continue;
+        if (dayStatus(day) != DayStatus.waiting) continue;
+        await generateDay(day);
+      }
+    } catch (_) {
+      // lastError is set by generateDay; the UI shows it.
+    } finally {
+      _detailing = false;
+    }
+  }
+
+  /// Write full recipes for [day]. With [instruction] it is the day
+  /// correction: the AI changes only what is asked, and only this day.
+  Future<void> generateDay(int day, {String? instruction}) async {
+    final ai = _ai;
+    if (ai == null) throw AiNotConfiguredError();
+    final plan = currentPlan;
+    if (plan == null) return;
+    _generatingDays.add(day);
+    lastError = null;
+    notifyListeners();
+    try {
+      final meals = plan.mealsForDay(day);
+      final planned = <String, String>{
+        for (final m in meals)
+          if (m.dishes.isNotEmpty)
+            m.mealType: m.dishes.map((d) => d.name).join(' + '),
+      };
+      if (planned.isEmpty) {
+        // An empty day: ask for its own slots (a manual plan may have
+        // different ones), not always breakfast/lunch/dinner.
+        final slots = meals.map((m) => m.mealType).toSet();
+        for (final t in slots.isEmpty ? defaultMealTypes : slots) {
+          planned[t] = 'pasiūlyk patiekalą';
+        }
+      }
+      // Each day is a separate request, so without this the model had no idea
+      // what the other days hold and empty days came back nearly identical.
+      final avoid = <String>{
+        for (final m in plan.meals)
+          if (m.dayOfWeek != day)
+            for (final d in m.dishes)
+              if (d.isMain && d.name.trim().isNotEmpty) d.name.trim(),
+      }.toList();
+      final raw = await ai.generate(prompts.dayDetails(
+        settings: _household,
+        dayOfWeek: day,
+        planned: planned,
+        preferences: plan.preferences,
+        avoid: avoid,
+        instruction: instruction,
+      ));
+      final byType = parser.parseDayMeals(raw);
+      if (byType.isEmpty) {
+        throw StateError('AI negrąžino dienos patiekalų. Bandykite dar kartą.');
+      }
+      // Re-read: the user may have edited something while the AI worked.
+      final latest = currentPlan;
+      if (latest == null || latest.id != plan.id) return;
+      final now = _now();
+      final updated = <Meal>[];
+      final seen = <String>{};
+      for (final m in latest.meals) {
+        if (m.dayOfWeek == day && byType.containsKey(m.mealType)) {
+          seen.add(m.mealType);
+          updated.add(m.copyWith(
+              dishes: byType[m.mealType], confirmed: true, updatedAt: now));
+        } else {
+          updated.add(m);
+        }
+      }
+      var order = latest.mealsForDay(day).length;
+      for (final e in byType.entries) {
+        if (seen.contains(e.key)) continue;
+        updated.add(Meal(
+          id: _uuid.v4(),
+          planId: latest.id,
+          dayOfWeek: day,
+          mealType: e.key,
+          order: order++,
+          dishes: e.value,
+          confirmed: true,
+          updatedAt: now,
+          version: 1,
+        ));
+      }
+      if (instruction != null && instruction.trim().isNotEmpty) {
+        _editedDays.add(day);
+      }
+      await _savePlan(latest.copyWith(meals: updated));
+    } catch (e) {
+      lastError = describeError(e);
+      rethrow;
+    } finally {
+      _generatingDays.remove(day);
+      notifyListeners();
+    }
+  }
+
+  static String _ltDate(String iso) {
+    const m = ['saus.', 'vas.', 'kov.', 'bal.', 'geg.', 'birž.', 'liep.',
+      'rugp.', 'rugs.', 'spal.', 'lapkr.', 'gruod.'];
+    final d = DateTime.parse(iso);
+    return '${m[d.month - 1]} ${d.day}';
+  }
+
+  static String _mondayOf(DateTime d) => DateTime(d.year, d.month, d.day)
+      .subtract(Duration(days: d.weekday - 1))
+      .toIso8601String()
+      .substring(0, 10);
+
+  /// The "plan for the remaining family members" flow: generate a dish for the
+  /// still-uncovered people in this slot and add it to the meal.
+  Future<Dish> generateForRemaining(Meal meal) async {
+    final ai = _ai;
+    if (ai == null) throw AiNotConfiguredError();
+    _begin();
+    try {
+      final covers =
+          coverage.analyze(meal, _household.memberCount).remainingCovers;
+      if (covers <= 0) {
+        throw StateError('Šis valgis jau uždengtas visai šeimai');
+      }
+      final p = prompts.dishForRemaining(
+        settings: _household,
+        dayOfWeek: meal.dayOfWeek,
+        mealType: meal.mealType,
+        covers: covers,
+      );
+      final raw = await ai.generate(p);
+      final dish = parser.parseDish(raw);
+      await addDish(meal.id, dish);
+      return dish;
+    } catch (e) {
+      lastError = describeError(e);
+      notifyListeners();
+      rethrow;
+    } finally {
+      _end();
+    }
+  }
+
+  /// Run an arbitrary prompt through the configured AI (used for ad-hoc flows
+  /// like the cooking schedule). Returns the raw model text.
+  Future<String> runPrompt(Prompt p) async {
+    final ai = _ai;
+    if (ai == null) throw AiNotConfiguredError();
+    return ai.generate(p);
+  }
+
+  // --- shopping list ---
+
+  /// Build the shopping list from the active plan's confirmed dishes. Items
+  /// already marked bought in the previous list stay bought (matched by
+  /// name + unit).
   Future<ShoppingList> buildShoppingList() async {
     final plan = currentPlan;
-    final h = household;
-    final items = shopping.build(
-      confirmedMeals: plan?.confirmedMeals() ?? const [],
-      onHand: h?.onHand ?? const [],
-    );
+    final previousBought = {
+      for (final i in currentShoppingList?.items ?? const <ShoppingItem>[])
+        if (i.bought) i.key,
+    };
+    final items = shopping
+        .build(
+          confirmedMeals: plan?.confirmedMeals() ?? const [],
+          onHand: _household.onHand,
+        )
+        .map((i) => previousBought.contains(i.key) ? i.copyWith(bought: true) : i)
+        .toList();
     final list = ShoppingList(
       id: plan?.id ?? _uuid.v4(),
       planId: plan?.id ?? '',
       items: items,
       updatedAt: _now(),
-      version: 1,
+      version: (currentShoppingList?.version ?? 0) + 1,
     );
     currentShoppingList = list;
     if (plan != null) {
@@ -196,18 +563,35 @@ class AppStore extends ChangeNotifier {
     return list;
   }
 
-  /// Run an arbitrary prompt through the configured AI (used for ad-hoc flows
-  /// like the cooking schedule). Returns the raw model text.
-  Future<String> runPrompt(Prompt p) async {
-    if (_ai == null) throw const StateError('AI nekonfigūruotas');
-    return _ai!.generate(p);
+  /// Flip the bought flag of [item] in the current shopping list.
+  Future<void> toggleBought(ShoppingItem item) =>
+      setBought(item, !item.bought);
+
+  Future<void> setBought(ShoppingItem item, bool bought) async {
+    final list = currentShoppingList;
+    if (list == null) return;
+    final updated = list.copyWith(
+      items: list.items
+          .map((i) => i.key == item.key ? i.copyWith(bought: bought) : i)
+          .toList(),
+      updatedAt: _now(),
+      version: list.version + 1,
+    );
+    currentShoppingList = updated;
+    if (list.planId.isNotEmpty) {
+      await _persist('shopping_lists', updated);
+    }
+    notifyListeners();
   }
 
+  // --- sync (optional) ---
+
   Future<void> syncNow() async {
+    final sync = _sync;
     final change = _docs.lastChange();
-    if (change == null || _sync == null) return;
+    if (change == null || sync == null) return;
     final entity = _docs.get(change.type, change.id);
-    await _sync!.push(change, entity: entity);
+    await sync.push(change, entity: entity);
   }
 
   /// Apply a remote change coming from the sync server. The full body arrives
@@ -217,6 +601,7 @@ class AppStore extends ChangeNotifier {
       _docs.delete(DocEntity(
         type: c.type,
         id: c.id,
+        data: const {},
         updatedAt: c.updatedAt,
         version: c.version,
       ));
@@ -232,10 +617,106 @@ class AppStore extends ChangeNotifier {
     load();
   }
 
+  /// Turn any error (network, parse, state) into a short Lithuanian message
+  /// suitable for a SnackBar. Never throws.
+  static String describeError(Object e) {
+    if (e is AiNotConfiguredError) return aiNotConfiguredMessage;
+    if (e is DioException) {
+      switch (e.type) {
+        case DioExceptionType.connectionTimeout:
+        case DioExceptionType.sendTimeout:
+        case DioExceptionType.receiveTimeout:
+          return 'AI neatsako (baigėsi laikas). Patikrinkite ar Ollama veikia '
+              'ir ar telefonas tame pačiame tinkle.';
+        case DioExceptionType.connectionError:
+        case DioExceptionType.unknown:
+          return 'Negalima pasiekti AI serverio. Ollama atveju patikrinkite '
+              'URL ir namų Wi‑Fi; Claude atveju — interneto ryšį.';
+        case DioExceptionType.badResponse:
+          final code = e.response?.statusCode;
+          if (code == 401 || code == 403) {
+            return 'AI serveris atmetė užklausą ($code). Patikrinkite Claude '
+                'API raktą Nustatymuose.';
+          }
+          if (code == 429) {
+            return 'Per daug užklausų arba baigėsi API limitas (429). '
+                'Palaukite ir bandykite dar kartą.';
+          }
+          if (code == 529 || code == 503) {
+            return 'AI paslauga šiuo metu perkrauta ($code). Bandykite po minutės.';
+          }
+          if (code == 404) {
+            return 'AI serveris nerado modelio (404). Patikrinkite modelio '
+                'pavadinimą Nustatymuose.';
+          }
+          return 'AI serverio klaida ($code).';
+        default:
+          return 'AI užklausa nepavyko.';
+      }
+    }
+    if (e is StateError) return e.message;
+    if (e is FormatException) return 'Nepavyko perskaityti AI atsakymo.';
+    return e.toString();
+  }
+
   // --- helpers ---
 
-  Future<void> _persist(String type, dynamic obj) async {
-    final json = obj.toJson();
+  Future<void> _updateMeal(String mealId, Meal Function(Meal) f) async {
+    final plan = currentPlan;
+    if (plan == null) return;
+    await _savePlan(plan.copyWith(
+      meals: plan.meals
+          .map((m) => m.id == mealId ? f(m).copyWith(updatedAt: _now()) : m)
+          .toList(),
+    ));
+  }
+
+  /// Persist [plan] (bumping its sync fields) as the active plan.
+  Future<void> _savePlan(MealPlan plan) async {
+    final updated = plan.copyWith(updatedAt: _now(), version: plan.version + 1);
+    currentPlan = updated;
+    plans = [for (final p in plans) p.id == updated.id ? updated : p];
+    await _persist('plans', updated);
+    notifyListeners();
+  }
+
+  Future<void> _addAsCurrent(MealPlan plan) async {
+    plans = [plan, ...plans.where((p) => p.id != plan.id)];
+    await _markCurrent(plan.id);
+    currentShoppingList = null;
+    notifyListeners();
+  }
+
+  /// Set isCurrent on [planId] only, persisting every plan whose flag changed.
+  Future<void> _markCurrent(String planId) async {
+    final now = _now();
+    final next = <MealPlan>[];
+    for (final p in plans) {
+      final shouldBe = p.id == planId;
+      if (p.isCurrent != shouldBe || shouldBe) {
+        final u = p.copyWith(
+            isCurrent: shouldBe, updatedAt: now, version: p.version + 1);
+        _upsert('plans', u);
+        next.add(u);
+      } else {
+        next.add(p);
+      }
+    }
+    plans = next;
+    currentPlan = plans.firstWhereOrNull((p) => p.id == planId);
+    await _docs.save();
+  }
+
+  void _loadShoppingList() {
+    currentShoppingList = null;
+    final plan = currentPlan;
+    if (plan == null) return;
+    final sl = _docs.get('shopping_lists', plan.id);
+    if (sl != null) currentShoppingList = ShoppingList.fromJson(sl.data);
+  }
+
+  void _upsert(String type, dynamic obj) {
+    final Map<String, dynamic> json = obj.toJson();
     _docs.upsert(DocEntity(
       type: type,
       id: json['id']?.toString() ?? _uuid.v4(),
@@ -243,6 +724,10 @@ class AppStore extends ChangeNotifier {
       updatedAt: json['updatedAt']?.toString() ?? _now(),
       version: (json['version'] as int?) ?? 1,
     ));
+  }
+
+  Future<void> _persist(String type, dynamic obj) async {
+    _upsert(type, obj);
     await _docs.save();
   }
 
@@ -257,12 +742,16 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  static int _byNewest(MealPlan a, MealPlan b) {
+    final c = b.weekStart.compareTo(a.weekStart);
+    return c != 0 ? c : b.updatedAt.compareTo(a.updatedAt);
+  }
+
   String _now() => DateTime.now().toUtc().toIso8601String();
 }
 
-// Minimal helpers so we don't depend on the `collection` package.
+// Minimal helper so we don't depend on the `collection` package.
 extension _ListExt<T> on List<T> {
-  T? get firstOrNull => isEmpty ? null : first;
   T? firstWhereOrNull(bool Function(T) test) {
     for (final e in this) {
       if (test(e)) return e;

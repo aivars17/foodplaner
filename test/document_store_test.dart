@@ -4,7 +4,7 @@ import 'package:foodplaner/core/local/document_store.dart';
 void main() {
   test('upsert stores and logs a change', () {
     final store = LocalDocumentStore();
-    final e = DocEntity(
+    const e = DocEntity(
       type: 'plans',
       id: 'p1',
       data: {'name': 'P'},
@@ -18,14 +18,14 @@ void main() {
 
   test('upsert is last-write-wins (stale ignored)', () {
     final store = LocalDocumentStore();
-    store.upsert(DocEntity(
+    store.upsert(const DocEntity(
         type: 'plans',
         id: 'p1',
         data: {'v': 2},
         updatedAt: '2026-01-02T00:00:00Z',
         version: 2));
     // older update
-    final applied = store.upsert(DocEntity(
+    final applied = store.upsert(const DocEntity(
         type: 'plans',
         id: 'p1',
         data: {'v': 1},
@@ -39,9 +39,9 @@ void main() {
 
   test('changesSince filters by timestamp', () {
     final store = LocalDocumentStore();
-    store.upsert(DocEntity(
+    store.upsert(const DocEntity(
         type: 'plans', id: 'a', data: {}, updatedAt: '2026-01-01T00:00:00Z', version: 1));
-    store.upsert(DocEntity(
+    store.upsert(const DocEntity(
         type: 'plans', id: 'b', data: {}, updatedAt: '2026-01-03T00:00:00Z', version: 1));
     final since = store.changesSince('2026-01-02T00:00:00Z');
     expect(since.length, 1);
@@ -50,7 +50,7 @@ void main() {
 
   test('delete removes and logs', () {
     final store = LocalDocumentStore();
-    final e = DocEntity(
+    const e = DocEntity(
         type: 'plans', id: 'p1', data: {}, updatedAt: '2026-01-01T00:00:00Z', version: 1);
     store.upsert(e);
     store.delete(e);

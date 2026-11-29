@@ -1,5 +1,5 @@
-import '../../models/dish.dart';
-import '../../models/shopping_list.dart';
+import '../models/dish.dart';
+import '../models/shopping_list.dart';
 
 /// Deterministically builds a shopping list from a plan's confirmed dishes.
 ///
@@ -25,7 +25,9 @@ class ShoppingListService {
     for (final meal in confirmedMeals) {
       for (final dish in meal.dishes) {
         for (final ing in dish.recipe.ingredients) {
-          if (onHandSet.contains(_norm(ing.name))) continue; // already have it
+          if (onHandSet.contains(_norm(ing.name))) {
+            continue; // already have it
+          }
 
           final key = '${_norm(ing.name)}\u0000${_norm(ing.unit)}';
           var a = acc[key];
@@ -54,7 +56,9 @@ class ShoppingListService {
         .toList()
       ..sort((x, y) {
         final c = x.storeCategory.compareTo(y.storeCategory);
-        if (c != 0) return c;
+        if (c != 0) {
+          return c;
+        }
         return x.name.compareTo(y.name);
       });
     return items;
@@ -81,25 +85,33 @@ class ShoppingListService {
     if (n.contains('pienas') ||
         n.contains('sūris') ||
         n.contains('sūrio') ||
-        n.contains('jogurto')) return 'Saldyklevė';
+        n.contains('jogurto')) {
+      return 'Saldyklevė';
+    }
     if (n.contains('mėsa') ||
         n.contains('žuv') ||
         n.contains('kiauš') ||
         n.contains('jaut') ||
-        n.contains('višt')) return 'Mėsos';
+        n.contains('višt')) {
+      return 'Mėsos';
+    }
     if (n.contains('darž') ||
         n.contains('daržovių') ||
         n.contains('svogūn') ||
         n.contains('bulv') ||
         n.contains('mork') ||
-        n.contains('pomidor')) return 'Daržovės';
+        n.contains('pomidor')) {
+      return 'Daržovės';
+    }
     if (n.contains('milt') ||
         n.contains('druska') ||
         n.contains('cukru') ||
         n.contains('alyv') ||
         n.contains('priesk') ||
         n.contains('mink') ||
-        n.contains('ryž')) return 'Drovė / Prieskoniai';
+        n.contains('ryž')) {
+      return 'Drovė / Prieskoniai';
+    }
     return 'Kita';
   }
 }

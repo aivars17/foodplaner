@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
-import 'document_store.dart';
+import '../local/document_store.dart';
 
 /// Talks to the Go sync server: pushes local changes, and receives remote
 /// changes over a websocket (with periodic HTTP polling as a fallback).
@@ -47,15 +47,24 @@ class SyncClient {
   }
 
   void _openSocket() {
-    final uri = Uri.parse(_toWs(baseUrl));
-    _channel = WebSocketChannel.connect(uri);
-    _channel!.stream.listen(
+    final WebSocketChannel channel;
+    try {
+      channel = WebSocketChannel.connect(Uri.parse(_toWs(baseUrl)));
+    } catch (_) {
+      _scheduleReconnect();
+      return;
+    }
+    _channel = channel;
+    // A server that is down must never surface as an uncaught error.
+    channel.ready.then((_) => _connected = true, onError: (_) {
+      _scheduleReconnect();
+    });
+    channel.stream.listen(
       _onMessage,
       onError: (_) => _scheduleReconnect(),
       onDone: () => _scheduleReconnect(),
       cancelOnError: true,
     );
-    _connected = true;
   }
 
   void _onMessage(dynamic data) {
@@ -83,7 +92,7 @@ class SyncClient {
     };
     try {
       await _dio.post<Map<String, dynamic>>(
-        '${baseUrl}/api/sync/push',
+        '$baseUrl/api/sync/push',
         data: body,
       );
     } catch (_) {
@@ -95,7 +104,7 @@ class SyncClient {
     if (_connected) return; // ws is handling it
     try {
       final resp = await _dio.get<Map<String, dynamic>>(
-        '${baseUrl}/api/sync/changes?since=${Uri.encodeQueryComponent(_lastSync)}',
+        '$baseUrl/api/sync/changes?since=${Uri.encodeQueryComponent(_lastSync)}',
       );
       final changes = resp.data?['changes'] as List? ?? const [];
       for (final c in changes) {
@@ -120,9 +129,9 @@ class SyncClient {
   String _toWs(String httpUrl) {
     final u = Uri.parse(httpUrl);
     final scheme = u.scheme == 'https' ? 'wss' : 'ws';
-    final path = u.path.isEmpty ? '/api/ws' : u.path + '/api/ws';
-    final port = u.hasPort ? u.port.toString() : '';
-    return '$scheme://${u.host}$path';
+    final base = u.path.replaceAll(RegExp(r'/+$'), '');
+    final port = u.hasPort ? ':${u.port}' : '';
+    return '$scheme://${u.host}$port$base/api/ws';
   }
 
   Future<void> close() async {

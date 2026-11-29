@@ -5,6 +5,7 @@ class ShoppingItem {
   final String unit;
   final String storeCategory;
   final List<String> dishes; // which dishes contribute this item
+  final bool bought; // checked off in the store
 
   const ShoppingItem({
     required this.name,
@@ -12,7 +13,20 @@ class ShoppingItem {
     required this.unit,
     required this.storeCategory,
     this.dishes = const [],
+    this.bought = false,
   });
+
+  /// Identity used to match an item across list rebuilds (name + unit).
+  String get key => '${name.trim().toLowerCase()}\u0000${unit.trim().toLowerCase()}';
+
+  ShoppingItem copyWith({bool? bought}) => ShoppingItem(
+        name: name,
+        amount: amount,
+        unit: unit,
+        storeCategory: storeCategory,
+        dishes: dishes,
+        bought: bought ?? this.bought,
+      );
 
   Map<String, dynamic> toJson() => {
         'name': name,
@@ -20,6 +34,7 @@ class ShoppingItem {
         'unit': unit,
         'storeCategory': storeCategory,
         'dishes': dishes,
+        'bought': bought,
       };
 
   factory ShoppingItem.fromJson(Map<String, dynamic> j) => ShoppingItem(
@@ -30,6 +45,7 @@ class ShoppingItem {
         dishes: (j['dishes'] as List<dynamic>? ?? [])
             .map((e) => e.toString())
             .toList(),
+        bought: j['bought'] as bool? ?? false,
       );
 }
 
@@ -48,6 +64,21 @@ class ShoppingList {
     required this.updatedAt,
     required this.version,
   });
+
+  int get remainingCount => items.where((i) => !i.bought).length;
+
+  ShoppingList copyWith({
+    List<ShoppingItem>? items,
+    String? updatedAt,
+    int? version,
+  }) =>
+      ShoppingList(
+        id: id,
+        planId: planId,
+        items: items ?? this.items,
+        updatedAt: updatedAt ?? this.updatedAt,
+        version: version ?? this.version,
+      );
 
   Map<String, dynamic> toJson() => {
         'id': id,
