@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 
 import 'core/app_state.dart';
 import 'core/config/app_config.dart';
+import 'core/config/connections.dart';
 import 'core/local/document_store.dart';
-import 'core/network/ollama_client.dart';
 import 'core/network/sync_client.dart';
 import 'ui/screens/home_screen.dart';
 import 'ui/theme/app_theme.dart';
@@ -43,35 +43,15 @@ class _FoodPlanerAppState extends State<FoodPlanerApp> {
       debugPrint('Failed to load ${widget.storePath}: $e');
     }
 
-    // AI client (direct Ollama or via server relay). Optional: when disabled
-    // in Settings the app runs fully manually.
-    final aiEnabled = await _config.getAiEnabled();
-    final provider = await _config.getAiProvider();
-    final serverUrl = await _config.getServerUrl();
-    AiClient? ai;
-    if (aiEnabled && provider == 'claude') {
-      final key = await _config.getAnthropicApiKey();
-      if (key != null) {
-        ai = AiClient(
-          ollamaUrl: '',
-          model: await _config.getClaudeModel(),
-          mode: AiMode.claude,
-          anthropicApiKey: key,
-        );
-      }
-    } else if (aiEnabled) {
-      final mode = await _config.getAiMode();
-      ai = AiClient(
-        ollamaUrl: await _config.getOllamaUrl(),
-        model: await _config.getModel(),
-        relayUrl: mode == 'relay' ? serverUrl : null,
-        mode: mode == 'relay' ? AiMode.relay : AiMode.direct,
-      );
-    }
+    // AI client (Ollama directly or via the server relay, or Claude).
+    // Optional: when disabled in Settings the app runs fully manually.
+    // Settings rebuild it later through AppStore.reloadConnections.
+    final ai = await buildAiClient(_config);
 
     // Sync client (only when a server URL is configured).
+    final serverUrl = (await _config.getServerUrl())?.trim() ?? '';
     SyncClient? sync;
-    if (serverUrl != null && serverUrl.isNotEmpty) {
+    if (serverUrl.isNotEmpty) {
       sync = SyncClient(baseUrl: serverUrl);
       try {
         sync.connect();
@@ -81,10 +61,8 @@ class _FoodPlanerAppState extends State<FoodPlanerApp> {
       }
     }
 
+    // The store listens to the sync client's remote changes itself.
     final store = AppStore(docs: docs, config: _config, sync: sync, ai: ai);
-
-    // Wire remote changes from the server into the store.
-    sync?.remoteChanges.listen(store.applyRemoteChange);
 
     await store.load();
     return store;

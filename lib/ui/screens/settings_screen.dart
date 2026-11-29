@@ -8,8 +8,8 @@ import '../../domain/models/household.dart';
 import 'meal_plan_screen.dart' show showMessage;
 
 /// Edits the synced household configuration and the per-device connection
-/// settings (Ollama / optional server). Household changes apply immediately;
-/// device changes are persisted and applied on next launch.
+/// settings (Ollama / Claude / optional server). Both apply as soon as they
+/// are saved: the store swaps its AI and sync clients, no restart needed.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
@@ -306,7 +306,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         gap,
         FilledButton(
           onPressed: () => _saveDevice(context, store),
-          child: const Text('Išsaugoti ryšį (veiks paleidus iš naujo)'),
+          child: const Text('Išsaugoti ryšį'),
         ),
         gap,
         OutlinedButton.icon(
@@ -411,12 +411,23 @@ class _SettingsScreenState extends State<SettingsScreen>
       await store.config.setAiProvider(_provider);
       await store.config.setAnthropicApiKey(_apiKey.text);
       await store.config.setClaudeModel(_claudeModel);
-      if (context.mounted) {
-        showMessage(context, 'Išsaugota. Pakeitimai veiks paleidus programėlę iš naujo.');
-      }
+      await store.reloadConnections();
+      if (context.mounted) showMessage(context, _savedMessage(store));
     } catch (e) {
       if (context.mounted) showMessage(context, 'Nepavyko išsaugoti: $e');
     }
+  }
+
+  /// What the user gets right after saving: the change is already live.
+  String _savedMessage(AppStore store) {
+    if (!_aiEnabled) return 'Išsaugota. AI išjungtas — veikia rankinis režimas.';
+    if (!store.aiConfigured) {
+      return 'Išsaugota, bet Claude neveiks be API rakto. Įrašykite raktą.';
+    }
+    final who = store.aiMode == AiMode.claude
+        ? 'Claude (${store.aiModel})'
+        : 'Ollama (${store.aiModel})';
+    return 'Išsaugota. Nuo dabar naudojamas $who.';
   }
 
   List<String> _split(String s) =>
