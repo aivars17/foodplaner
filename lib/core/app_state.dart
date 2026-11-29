@@ -9,6 +9,7 @@ import 'config/connections.dart';
 import 'local/document_store.dart';
 import '../core/network/ollama_client.dart';
 import '../core/network/sync_client.dart';
+import '../domain/models/chat.dart';
 import '../domain/models/dish.dart';
 import '../domain/models/household.dart';
 import '../domain/models/meal_plan.dart';
@@ -126,6 +127,7 @@ class AppStore extends ChangeNotifier {
       household ?? const HouseholdSettings(updatedAt: '0', version: 0);
 
   Future<void> load() async {
+    _chats.clear(); // re-read lazily (sync may have changed them)
     final settings = _docs.get('settings', 'default');
     if (settings != null) {
       household = HouseholdSettings.fromJson(settings.data);
@@ -207,6 +209,16 @@ class AppStore extends ChangeNotifier {
     if (_docs.get('shopping_lists', planId) != null) {
       _docs.delete(DocEntity(
           type: 'shopping_lists', id: planId, data: const {}, updatedAt: now, version: 1));
+    }
+    for (final id in [
+      ChatThread.idFor(planId, null),
+      for (var d = 0; d < 7; d++) ChatThread.idFor(planId, d),
+    ]) {
+      _chats.remove(id);
+      if (_docs.get('chats', id) != null) {
+        _docs.delete(DocEntity(
+            type: 'chats', id: id, data: const {}, updatedAt: now, version: 1));
+      }
     }
     plans = plans.where((p) => p.id != planId).toList();
     if (currentPlan?.id == planId) {
@@ -579,6 +591,153 @@ class AppStore extends ChangeNotifier {
     } finally {
       _end();
     }
+  }
+
+  // --- AI chat: one about the week, one per day ---
+
+  /// Messages sent to the AI with each question (older ones are dropped so
+  /// a long chat does not grow every request).
+  static const chatHistoryLimit = 12;
+
+  final Map<String, ChatThread> _chats = {};
+  final Set<String> _chatBusy = {};
+
+  /// The active plan's chat about the week ([day] null) or one day.
+  ChatThread? _thread(int? day) {
+    final plan = currentPlan;
+    if (plan == null) return null;
+    final id = ChatThread.idFor(plan.id, day);
+    return _chats[id] ??= _loadThread(id) ??
+        ChatThread(
+            id: id, planId: plan.id, day: day, updatedAt: _now(), version: 0);
+  }
+
+  ChatThread? _loadThread(String id) {
+    final doc = _docs.get('chats', id);
+    return doc == null ? null : ChatThread.fromJson(doc.data);
+  }
+
+  /// Messages of the chat about the week ([day] null) or one day.
+  List<ChatMessage> chatMessages({int? day}) =>
+      _thread(day)?.messages ?? const <ChatMessage>[];
+
+  /// True while the AI answers in (or applies changes from) that chat.
+  bool chatBusy({int? day}) {
+    final plan = currentPlan;
+    return plan != null && _chatBusy.contains(ChatThread.idFor(plan.id, day));
+  }
+
+  /// Ask the AI about the week ([day] null) or one day. The question is
+  /// saved at once; the answer (and any proposed changes) when it comes.
+  /// On error the question stays, so the user can simply ask again.
+  Future<ChatMessage> sendChatMessage(String text, {int? day}) async {
+    final ai = _ai;
+    if (ai == null) throw AiNotConfiguredError();
+    final plan = currentPlan;
+    final thread = _thread(day);
+    final question = text.trim();
+    if (plan == null || thread == null) {
+      throw StateError('Pirmiausia sukurkite savaitės planą.');
+    }
+    if (question.isEmpty) throw StateError('Parašykite klausimą.');
+    final past = thread.messages;
+    final history = past.length > chatHistoryLimit
+        ? past.sublist(past.length - chatHistoryLimit)
+        : past;
+    await _saveThread(thread.copyWith(messages: [
+      ...past,
+      ChatMessage(
+        id: newId(),
+        role: ChatMessage.roleUser,
+        text: question,
+        createdAt: _now(),
+      ),
+    ]));
+    _chatBusy.add(thread.id);
+    lastError = null;
+    notifyListeners();
+    try {
+      final raw = await ai.generate(prompts.chat(
+        settings: _household,
+        plan: plan,
+        day: day,
+        history: history,
+        message: question,
+      ));
+      final parsed = parser.parseChatReply(raw, onlyDay: day);
+      final answer = ChatMessage(
+        id: newId(),
+        role: ChatMessage.roleAssistant,
+        text: parsed.reply,
+        createdAt: _now(),
+        changes: parsed.changes,
+      );
+      // The plan may have been deleted while the AI was thinking.
+      final latest = _chats[thread.id] ?? _loadThread(thread.id);
+      if (latest != null && plans.any((p) => p.id == plan.id)) {
+        await _saveThread(latest.copyWith(messages: [...latest.messages, answer]));
+      }
+      return answer;
+    } catch (e) {
+      lastError = describeError(e);
+      rethrow;
+    } finally {
+      _chatBusy.remove(thread.id);
+      notifyListeners();
+    }
+  }
+
+  /// Apply the changes the AI proposed in [messageId]: each day is re-made
+  /// with the day correction, one day at a time. Applied changes are marked,
+  /// so after an error a retry continues with the rest.
+  Future<void> applyChatChanges(String messageId, {int? day}) async {
+    if (_ai == null) throw AiNotConfiguredError();
+    final thread = _thread(day);
+    final message = thread?.messages.firstWhereOrNull((m) => m.id == messageId);
+    if (thread == null || message == null) return;
+    _chatBusy.add(thread.id);
+    notifyListeners();
+    try {
+      for (var i = 0; i < message.changes.length; i++) {
+        final change = message.changes[i];
+        if (change.applied) continue;
+        await generateDay(change.dayOfWeek, instruction: change.instruction);
+        await _markChangeApplied(thread.id, messageId, i);
+      }
+    } finally {
+      _chatBusy.remove(thread.id);
+      notifyListeners();
+    }
+  }
+
+  /// Start the chat about the week ([day] null) or a day over.
+  Future<void> clearChat({int? day}) async {
+    final thread = _thread(day);
+    if (thread == null) return;
+    await _saveThread(thread.copyWith(messages: const []));
+  }
+
+  Future<void> _markChangeApplied(
+      String threadId, String messageId, int index) async {
+    final t = _chats[threadId];
+    if (t == null) return;
+    await _saveThread(t.copyWith(messages: [
+      for (final m in t.messages)
+        if (m.id == messageId)
+          m.copyWith(changes: [
+            for (var i = 0; i < m.changes.length; i++)
+              i == index ? m.changes[i].copyWith(applied: true) : m.changes[i],
+          ])
+        else
+          m,
+    ]));
+  }
+
+  Future<void> _saveThread(ChatThread t) async {
+    final updated = t.copyWith(updatedAt: _now(), version: t.version + 1);
+    _chats[updated.id] = updated;
+    await _persist('chats', updated);
+    notifyListeners();
   }
 
   /// Run an arbitrary prompt through the configured AI (used for ad-hoc flows

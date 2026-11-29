@@ -1,4 +1,8 @@
+import '../models/chat.dart';
+import '../models/dish.dart';
 import '../models/household.dart';
+import '../models/ingredient.dart';
+import '../models/meal_plan.dart';
 
 /// A system+user prompt pair ready to send to Ollama.
 class Prompt {
@@ -285,6 +289,120 @@ class PromptBuilder {
     ].join('\n');
     return Prompt(system: system, user: user, json: true);
   }
+
+  /// The AI chat about the whole week ([day] null) or one day. The plan,
+  /// the household and the conversation so far go into one request, so it
+  /// works the same on Ollama, the relay and Claude. The answer is a reply
+  /// plus optional per-day changes the user can apply with one tap.
+  Prompt chat({
+    required HouseholdSettings settings,
+    required MealPlan plan,
+    int? day,
+    List<ChatMessage> history = const [],
+    required String message,
+  }) {
+    final scope = day == null
+        ? 'visą savaitės planą'
+        : '${_dayName(day).toLowerCase()} (tik šią dieną)';
+    final system = [
+      'Tu — šeimos mitybos planavimo asistentas programėlėje „Savaitės stalas“. Kalbi lietuviškai, trumpai ir konkrečiai.',
+      'Šis pokalbis yra apie $scope.',
+      'Atsakyk TIK vienu galiojančiu JSON objektu:',
+      r'{"reply":"","changes":[{"dayOfWeek":0,"instruction":""}]}',
+      'Taisyklės:',
+      '- "reply" — atsakymas vartotojui, 1–6 sakiniai (galima sąrašas su „•“).',
+      '- "changes" — tik kai vartotojas prašo pakeisti planą: kiekvienai keičiamai dienai vienas aiškus nurodymas, pvz. "Vakarienę pakeisk vegetariška". Kitaip — tuščias masyvas [].',
+      if (day == null)
+        '- dayOfWeek: 0=pirmadienis ... 6=sekmadienis.'
+      else
+        '- Keisti galima tik šią dieną: dayOfWeek visada $day.',
+      '- Plano pats nekeisk ir nerašyk, kad jau pakeitei: vartotojas pakeitimus patvirtins mygtuku. Siūlydamas pakeitimą „reply“ trumpai paaiškink, kas pasikeis.',
+      '- kcal plane yra VIENOS porcijos.',
+    ].join('\n');
+    final user = [
+      'Šeimos narių skaičius: ${settings.memberCount}.',
+      _dietaryLine(settings),
+      _preferencesLine(plan.preferences),
+      _onHandLine(settings),
+      '',
+      if (day == null) 'Savaitės planas:' else 'Dienos planas (${_dayName(day)}):',
+      ...planLines(plan, day: day),
+      if (history.isNotEmpty) ...[
+        '',
+        'Pokalbis iki šiol:',
+        for (final m in history) '${_speaker(m)}: ${m.text}',
+      ],
+      '',
+      'Naujas vartotojo klausimas: ${message.trim()}',
+    ].join('\n');
+    return Prompt(system: system, user: user, json: true, schema: chatSchema());
+  }
+
+  /// The plan as text for the chat: the week as one line per day, or one
+  /// day in full (products and steps), so the AI can answer about recipes.
+  static List<String> planLines(MealPlan plan, {int? day}) {
+    final lines = <String>[];
+    for (var d = 0; d < 7; d++) {
+      if (day != null && d != day) continue;
+      final meals =
+          plan.mealsForDay(d).where((m) => m.dishes.isNotEmpty).toList();
+      if (day == null) {
+        if (meals.isEmpty) {
+          lines.add('- ${_dayName(d)}: nesuplanuota');
+          continue;
+        }
+        final parts = <String>[];
+        for (final m in meals) {
+          final dishes = m.dishes.map(_dishShort).join(' + ');
+          parts.add('${_mealName(m.mealType)} — $dishes');
+        }
+        lines.add('- ${_dayName(d)}: ${parts.join('; ')}');
+        continue;
+      }
+      if (meals.isEmpty) lines.add('- Patiekalų dar nėra.');
+      for (final m in meals) {
+        for (final dish in m.dishes) {
+          lines.add('- ${_mealName(m.mealType)}: ${_dishShort(dish)}, ${dish.covers} porc.');
+          final ings = dish.recipe.ingredients;
+          if (ings.isNotEmpty) {
+            final products = ings.map(_ingredientShort).join(', ');
+            lines.add('  Produktai: $products');
+          }
+          final steps = dish.recipe.steps;
+          for (var i = 0; i < steps.length; i++) {
+            lines.add('  ${i + 1}. ${steps[i]}');
+          }
+        }
+      }
+    }
+    return lines;
+  }
+
+  static String _speaker(ChatMessage m) => m.isUser ? 'Vartotojas' : 'Asistentas';
+
+  static String _ingredientShort(Ingredient i) => [i.name, i.amount, i.unit]
+      .where((e) => e.trim().isNotEmpty)
+      .join(' ');
+
+  static String _dishShort(Dish d) =>
+      d.kcal == null ? d.name : '${d.name} (${d.kcal} kcal/porc.)';
+
+  static String _mealName(String t) => switch (t) {
+        'breakfast' => 'Pusryčiai',
+        'lunch' => 'Pietūs',
+        'dinner' => 'Vakarienė',
+        'snack' => 'Užkandis',
+        _ => t,
+      };
+
+  /// Shape of [chat]'s answer.
+  static Map<String, dynamic> chatSchema() => _obj({
+        'reply': _str,
+        'changes': _arr(_obj({
+          'dayOfWeek': {'type': 'integer'},
+          'instruction': _str,
+        })),
+      });
 
   static String _dayName(int dayOfWeek) {
     const days = ['Pirmadienis', 'Antradienis', 'Trečiadienis',

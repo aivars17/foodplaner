@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:uuid/uuid.dart';
 
+import '../models/chat.dart';
 import '../models/dish.dart';
 import '../models/ingredient.dart';
 import '../models/meal_plan.dart';
@@ -205,6 +206,47 @@ class AiParser {
     }
     return _parseDish(m);
   }
+
+  /// Parse a chat answer `{"reply","changes":[{"dayOfWeek","instruction"}]}`.
+  /// A model that ignored the JSON format still has its text shown as the
+  /// reply (with no changes). [onlyDay] pins every change to that day (the
+  /// day chat may change only its own day); two changes for one day merge.
+  ChatReply parseChatReply(String raw, {int? onlyDay}) {
+    final map = _safeMap(raw);
+    if (map == null) {
+      final text = raw.trim();
+      return ChatReply(reply: text.isEmpty ? chatEmptyReply : text);
+    }
+    final changes = <ChatChange>[];
+    final list = map['changes'];
+    if (list is List) {
+      for (final e in list) {
+        final cj = _asMap(e);
+        if (cj == null) continue;
+        final instruction = (cj['instruction'] ?? '').toString().trim();
+        if (instruction.isEmpty) continue;
+        final day = onlyDay ?? _int(cj['dayOfWeek']);
+        if (day < 0 || day > 6) continue;
+        final i = changes.indexWhere((c) => c.dayOfWeek == day);
+        if (i >= 0) {
+          changes[i] = changes[i]
+              .copyWith(instruction: '${changes[i].instruction}; $instruction');
+        } else {
+          changes.add(ChatChange(dayOfWeek: day, instruction: instruction));
+        }
+      }
+    }
+    changes.sort((a, b) => a.dayOfWeek.compareTo(b.dayOfWeek));
+    var reply = (map['reply'] ?? map['answer'] ?? '').toString().trim();
+    if (reply.isEmpty) {
+      reply = changes.isEmpty ? chatEmptyReply : chatChangesOnlyReply;
+    }
+    return ChatReply(reply: reply, changes: changes);
+  }
+
+  static const chatEmptyReply = 'AI atsakymo negavau. Pabandykite dar kartą.';
+  static const chatChangesOnlyReply =
+      'Siūlau pakeisti planą — peržiūrėkite ir pritaikykite.';
 
   /// Parse a cooking schedule returned as {"schedule":[{startMinutes,dish,action}]}.
   List<CookingScheduleStep> parseCookingSchedule(String raw) {
