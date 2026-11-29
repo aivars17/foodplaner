@@ -68,4 +68,27 @@ void main() {
     expect(p.user, contains('2. Bulvės'));
     expect(p.user, contains('3. Salotos'));
   });
+
+
+  test('dayDetails lists other days to avoid and carries a strict schema', () {
+    final p = builder.dayDetails(
+      settings: settings,
+      dayOfWeek: 1,
+      planned: const {'breakfast': 'pasiūlyk patiekalą'},
+      avoid: const ['Cepelinai', 'Šaltibarščiai'],
+    );
+    expect(p.user, contains('nekartok'));
+    expect(p.user, contains('Cepelinai, Šaltibarščiai'));
+    final meal = ((p.schema!['properties'] as Map)['meals'] as Map)['items'] as Map;
+    final types = ((meal['properties'] as Map)['mealType'] as Map)['enum'] as List;
+    expect(types, containsAll(['breakfast', 'lunch', 'dinner', 'snack']));
+    expect(meal['additionalProperties'], isFalse);
+  });
+
+  test('weekOutline carries a schema limited to the requested meal types', () {
+    final p = builder.weekOutline(settings: settings, mealTypes: const ['lunch', 'dinner']);
+    final day = ((p.schema!['properties'] as Map)['days'] as Map)['items'] as Map;
+    final meal = ((day['properties'] as Map)['meals'] as Map)['items'] as Map;
+    expect(((meal['properties'] as Map)['mealType'] as Map)['enum'], ['lunch', 'dinner']);
+  });
 }

@@ -99,4 +99,25 @@ void main() {
   test('parseSideVariants returns empty on garbage', () {
     expect(parser.parseSideVariants('not json'), isEmpty);
   });
+
+  test('parseDayMeals finds JSON wrapped in a sentence', () {
+    final parser = AiParser();
+    final out = parser.parseDayMeals(
+        'Štai planas:\n{"meals":[{"mealType":"dinner","dishes":[{"kind":"main","name":"Sriuba","covers":2}]}]}\nGero apetito!');
+    expect(out['dinner']!.single.name, 'Sriuba');
+  });
+
+
+  test('parseDayMeals maps Lithuanian meal types to slot keys and merges repeats', () {
+    final out = AiParser().parseDayMeals(
+        '{"meals":['
+        '{"mealType":"Pusryčiai","dishes":[{"kind":"main","name":"Košė","covers":"2"}]},'
+        '{"mealType":"vakarienė","dishes":[{"kind":"main","name":"Troškinys","covers":2.0}]},'
+        '{"mealType":"dinner","dishes":[{"kind":"side","name":"Salotos","covers":2}]}'
+        ']}');
+    expect(out.keys, unorderedEquals(['breakfast', 'dinner']));
+    expect(out['breakfast']!.single.covers, 2);
+    expect(out['dinner']!.map((d) => d.name), ['Troškinys', 'Salotos']);
+    expect(out['dinner']!.first.covers, 2);
+  });
 }

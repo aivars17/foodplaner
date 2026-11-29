@@ -1,3 +1,4 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import 'core/app_state.dart';
@@ -6,6 +7,11 @@ import 'core/local/document_store.dart';
 import 'core/network/ollama_client.dart';
 import 'core/network/sync_client.dart';
 import 'ui/screens/home_screen.dart';
+import 'ui/theme/app_theme.dart';
+
+/// Re-export the store type so UI screens that import this file can refer to
+/// [AppStore] without importing core/ directly.
+export 'core/app_state.dart';
 
 /// Root widget. Loads per-device config, builds the [AppStore] with a local
 /// document store, optional sync client and AI client, and provides it to the
@@ -30,25 +36,49 @@ class _FoodPlanerAppState extends State<FoodPlanerApp> {
 
   Future<AppStore> _buildStore() async {
     final docs = LocalDocumentStore();
-    await docs.load(widget.storePath);
+    try {
+      await docs.load(widget.storePath);
+    } catch (e) {
+      // A corrupt data file must not brick the app: start empty.
+      debugPrint('Failed to load ${widget.storePath}: $e');
+    }
 
-    // AI client (direct Ollama or via server relay).
-    final ollamaUrl = await _config.getOllamaUrl();
-    final model = await _config.getModel();
-    final mode = await _config.getAiMode();
+    // AI client (direct Ollama or via server relay). Optional: when disabled
+    // in Settings the app runs fully manually.
+    final aiEnabled = await _config.getAiEnabled();
+    final provider = await _config.getAiProvider();
     final serverUrl = await _config.getServerUrl();
-    final ai = AiClient(
-      ollamaUrl: ollamaUrl,
-      model: model,
-      relayUrl: mode == 'relay' ? serverUrl : null,
-      mode: mode == 'relay' ? AiMode.relay : AiMode.direct,
-    );
+    AiClient? ai;
+    if (aiEnabled && provider == 'claude') {
+      final key = await _config.getAnthropicApiKey();
+      if (key != null) {
+        ai = AiClient(
+          ollamaUrl: '',
+          model: await _config.getClaudeModel(),
+          mode: AiMode.claude,
+          anthropicApiKey: key,
+        );
+      }
+    } else if (aiEnabled) {
+      final mode = await _config.getAiMode();
+      ai = AiClient(
+        ollamaUrl: await _config.getOllamaUrl(),
+        model: await _config.getModel(),
+        relayUrl: mode == 'relay' ? serverUrl : null,
+        mode: mode == 'relay' ? AiMode.relay : AiMode.direct,
+      );
+    }
 
     // Sync client (only when a server URL is configured).
     SyncClient? sync;
     if (serverUrl != null && serverUrl.isNotEmpty) {
       sync = SyncClient(baseUrl: serverUrl);
-      sync.connect();
+      try {
+        sync.connect();
+      } catch (e) {
+        debugPrint('Sync connect failed: $e');
+        sync = null;
+      }
     }
 
     final store = AppStore(docs: docs, config: _config, sync: sync, ai: ai);
@@ -65,36 +95,40 @@ class _FoodPlanerAppState extends State<FoodPlanerApp> {
     return FutureBuilder<AppStore>(
       future: _store,
       builder: (context, snap) {
+        // Loading/error screens need their own MaterialApp: a Scaffold
+        // requires Directionality/MediaQuery/Theme ancestors.
         if (snap.hasError) {
-          return Scaffold(
-            body: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text('Klaida: ${snap.error}'),
+          return MaterialApp(
+            debugShowCheckedModeBanner: false,
+            home: Scaffold(
+              body: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text('Klaida: ${snap.error}'),
+                ),
               ),
             ),
           );
         }
         if (!snap.hasData) {
-          return const Scaffold(
-            body: Center(child: CircularProgressIndicator()),
+          return MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: buildTheme(Brightness.light),
+            darkTheme: buildTheme(Brightness.dark),
+            home: const Scaffold(
+              body: Center(child: CircularProgressIndicator()),
+            ),
           );
         }
         final store = snap.data!;
         return StoreProvider(
           store: store,
           child: MaterialApp(
-            title: 'FoodPlaner',
+            title: 'Savaitės stalas',
             debugShowCheckedModeBanner: false,
-            theme: ThemeData(
-              useMaterial3: true,
-              colorScheme:
-                  ColorScheme.fromSeed(seedColor: Colors.green, brightness: Brightness.light),
-              inputDecorationTheme: const InputDecorationTheme(
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-            ),
+            theme: buildTheme(Brightness.light),
+            darkTheme: buildTheme(Brightness.dark),
+            themeMode: ThemeMode.system,
             home: const HomeScreen(),
           ),
         );

@@ -1,4 +1,4 @@
-import '../../models/household.dart';
+import '../models/household.dart';
 
 /// A system+user prompt pair ready to send to Ollama.
 class Prompt {
@@ -6,7 +6,17 @@ class Prompt {
   final String user;
   final bool json;
 
-  const Prompt({required this.system, required this.user, this.json = true});
+  /// Optional JSON schema of the expected answer. Claude gets it as
+  /// structured outputs (`output_config.format`) and Ollama as `format`, so
+  /// the reply always has this shape instead of "JSON, hopefully".
+  final Map<String, dynamic>? schema;
+
+  const Prompt({
+    required this.system,
+    required this.user,
+    this.json = true,
+    this.schema,
+  });
 }
 
 /// Builds structured prompts that ask Ollama to return JSON. The model is
@@ -50,7 +60,7 @@ class PromptBuilder {
     ].join('\n');
 
     final user = [
-      'Sukurk ${days} dienų savaitės mitybos planą.',
+      'Sukurk $days dienų savaitės mitybos planą.',
       'Valgio laikai: $mealTypeText.',
       'Šeimos narių skaičius: ${settings.memberCount}.',
       'Numatytos porcijos: ${settings.defaultServings}.',
@@ -62,6 +72,157 @@ class PromptBuilder {
     return Prompt(system: system, user: user, json: true);
   }
 
+  /// Step 1 of the AI flow: a SHORT week outline — dish names only, no
+  /// recipes — so the user sees the whole week fast. Each day is detailed
+  /// afterwards with [dayDetails].
+  Prompt weekOutline({
+    required HouseholdSettings settings,
+    List<String> preferences = const [],
+    int days = 7,
+    List<String> mealTypes = _mealTypes,
+  }) {
+    final system = [
+      'Tu — profesionalus mitybos planuotojas. Atsakyk TIK vienu galiojančiu JSON objektu.',
+      'JSON struktūra:',
+      r'{"days":[{"dayOfWeek":0,"meals":[{"mealType":"breakfast","name":""}]}]}',
+      'Taisyklės:',
+      '- dayOfWeek: 0=pirmadienis ... ${days - 1}.',
+      '- Kiekvienai dienai po vieną patiekalą kiekvienam valgio laikui: ${mealTypes.join(", ")}.',
+      '- "mealType" — tiksliai vienas iš: ${mealTypes.join(", ")} (angliškai, neversk).',
+      '- "name" — tik trumpas patiekalo pavadinimas lietuviškai (2–5 žodžiai), be recepto.',
+      '- Patiekalai savaitėje neturi kartotis.',
+    ].join('\n');
+    final user = [
+      'Sudaryk trumpą $days dienų savaitės planą.',
+      'Šeimos narių skaičius: ${settings.memberCount}.',
+      _dietaryLine(settings),
+      _preferencesLine(preferences),
+      _onHandLine(settings),
+      'Atsakymą pateik tik JSON.',
+    ].join('\n');
+    return Prompt(
+        system: system, user: user, json: true, schema: outlineSchema(mealTypes));
+  }
+
+  /// Step 2: full recipes for ONE day. [planned] maps mealType → the dish
+  /// name from the outline. With [instruction] this is the day correction
+  /// ("vakarienę padaryti vegetarišką"): only this day changes.
+  Prompt dayDetails({
+    required HouseholdSettings settings,
+    required int dayOfWeek,
+    required Map<String, String> planned,
+    List<String> preferences = const [],
+    List<String> avoid = const [],
+    String? instruction,
+  }) {
+    final covers = settings.memberCount;
+    // The keys the app matches the answer against: the planned slots plus the
+    // standard ones, so a correction may add e.g. a snack.
+    final mealTypes = {...planned.keys, ..._mealTypes}.toList();
+    final system = [
+      'Tu — profesionalus mitybos planuotojas. Atsakyk TIK vienu galiojančiu JSON objektu.',
+      'JSON struktūra:',
+      r'{"meals":[{"mealType":"dinner","dishes":[{"kind":"main","name":"","covers":1,"recipe":{"ingredients":[{"name":"","amount":"","unit":"","storeCategory":""}],"steps":[""]},"notes":""}]}]}',
+      'Taisyklės:',
+      '- Kiekvienam valgio laikui vienas pagrindinis patiekalas (kind="main"), covers=$covers.',
+      '- Kiekvienas ingredientas su kiekiu: amount — skaičius, unit vienas iš "g","kg","ml","l","a. š.","v. š.","vnt.","skilt.". Prieskoniams galima amount="" ir unit="pagal skonį".',
+      '- "storeCategory" vienas iš: "Daržovės","Mėsa ir žuvis","Pieno produktai","Kruopos ir makaronai","Prieskoniai","Kita".',
+      '- "steps" — numeruoti nereikia; vienas veiksmas žingsnyje, liepiamąja nuosaka lietuviškai.',
+      '- "mealType" — tiksliai vienas iš: ${mealTypes.join(", ")} (angliškai, kaip užklausoje; neversk į lietuvių kalbą).',
+    ].join('\n');
+    final plannedLines = [
+      for (final e in planned.entries) '- ${e.key}: ${e.value}',
+    ];
+    final user = [
+      'Diena: ${_dayName(dayOfWeek)}.',
+      if (instruction == null || instruction.trim().isEmpty) ...[
+        'Parašyk pilnus receptus šiems suplanuotiems patiekalams:',
+        ...plannedLines,
+      ] else ...[
+        'Dabartiniai šios dienos patiekalai:',
+        ...plannedLines,
+        'Vartotojo prašoma korekcija: ${instruction.trim()}',
+        'Pakeisk tik tai, ko prašoma; kitus patiekalus palik. Grąžink visus šios dienos valgius su pilnais receptais.',
+      ],
+      'Šeimos narių skaičius: $covers.',
+      _dietaryLine(settings),
+      _preferencesLine(preferences),
+      _onHandLine(settings),
+      if (avoid.isNotEmpty)
+        'Kitomis savaitės dienomis jau suplanuota — nekartok šių patiekalų: ${avoid.join(", ")}.',
+      'Atsakymą pateik tik JSON.',
+    ].join('\n');
+    return Prompt(
+        system: system, user: user, json: true, schema: daySchema(mealTypes));
+  }
+
+  // --- JSON schemas (structured outputs) ---
+
+  static const units = [
+    'g', 'kg', 'ml', 'l', 'a. š.', 'v. š.', 'vnt.', 'skilt.', 'pagal skonį'
+  ];
+  static const storeCategories = [
+    'Daržovės', 'Mėsa ir žuvis', 'Pieno produktai', 'Kruopos ir makaronai',
+    'Prieskoniai', 'Kita'
+  ];
+
+  static const Map<String, dynamic> _str = {'type': 'string'};
+
+  static Map<String, dynamic> _enum(List<String> values) =>
+      {'type': 'string', 'enum': values};
+
+  static Map<String, dynamic> _arr(Map<String, dynamic> items) =>
+      {'type': 'array', 'items': items};
+
+  /// Every property required and no extra keys, as structured outputs expect.
+  static Map<String, dynamic> _obj(Map<String, dynamic> props) => {
+        'type': 'object',
+        'properties': props,
+        'required': props.keys.toList(),
+        'additionalProperties': false,
+      };
+
+  /// Shape of [weekOutline]'s answer.
+  static Map<String, dynamic> outlineSchema(List<String> mealTypes) => _obj({
+        'days': _arr(_obj({
+          'dayOfWeek': {'type': 'integer'},
+          'meals': _arr(_obj({
+            'mealType': _enum(mealTypes),
+            'name': _str,
+          })),
+        })),
+      });
+
+  /// Shape of [dayDetails]' answer.
+  static Map<String, dynamic> daySchema(List<String> mealTypes) => _obj({
+        'meals': _arr(_obj({
+          'mealType': _enum(mealTypes),
+          'dishes': _arr(_obj({
+            'kind': _enum(const ['main', 'side']),
+            'name': _str,
+            'covers': {'type': 'integer'},
+            'recipe': _obj({
+              'ingredients': _arr(_obj({
+                'name': _str,
+                'amount': _str,
+                'unit': _enum(units),
+                'storeCategory': _enum(storeCategories),
+              })),
+              'steps': _arr(_str),
+            }),
+            'notes': _str,
+          })),
+        })),
+      });
+
+  String _preferencesLine(List<String> preferences) => preferences.isEmpty
+      ? 'Ypatingų pageidavimų nėra.'
+      : 'Pageidavimai savaitei: ${preferences.join("; ")}.';
+
+  String _onHandLine(HouseholdSettings s) => s.onHand.isEmpty
+      ? 'Namuose jau turimų produktų nenurodyta.'
+      : 'Namuose jau turime (naudok pirmiausia): ${s.onHand.join(", ")}.';
+
   /// Generate a single dish for the remaining family members of a slot.
   Prompt dishForRemaining({
     required HouseholdSettings settings,
@@ -71,14 +232,14 @@ class PromptBuilder {
   }) {
     final system = [
       'Tu — profesionalus virtuvės patarėjas. Atsakink TIK vienu galiojančiu JSON objektu.',
-      'Struktūra: {"kind":"main","name":"","covers":${covers},"recipe":{"ingredients":[{"name":"","amount":"","unit":"","storeCategory":""}],"steps":[""]},"notes":""}.',
-      '- "covers" turi būti ${covers}.',
+      'Struktūra: {"kind":"main","name":"","covers":$covers,"recipe":{"ingredients":[{"name":"","amount":"","unit":"","storeCategory":""}],"steps":[""]},"notes":""}.',
+      '- "covers" turi būti $covers.',
       '- ingredientų unit: "g","kg","ml","l","tsk.","vnt.","sv.".',
       '- "steps" — aiškūs ruošimo žingsniai lietuviškai.',
     ].join('\n');
 
     final user = [
-      'Sukurk ${covers} žmonių ${mealType} patiekalą ${_dayName(dayOfWeek)}.',
+      'Sukurk $covers žmonių $mealType patiekalą ${_dayName(dayOfWeek)}.',
       'Šeima: ${settings.memberCount} žmonės. Numatyta: ${settings.defaultServings}.',
       _dietaryLine(settings),
       'Jau turimi: ${settings.onHand.isEmpty ? "nėra" : settings.onHand.join(", ")}.',

@@ -8,6 +8,10 @@ class MealPlan {
   final String weekStart; // ISO date, e.g. 2026-11-16
   final bool isCurrent;
   final List<Meal> meals;
+
+  /// What the user asked the AI to include this week ("žuvis 2 k.", …).
+  /// Reused when each day is detailed or revised.
+  final List<String> preferences;
   final String updatedAt;
   final int version;
 
@@ -17,6 +21,7 @@ class MealPlan {
     required this.weekStart,
     this.isCurrent = false,
     this.meals = const [],
+    this.preferences = const [],
     required this.updatedAt,
     required this.version,
   });
@@ -26,6 +31,7 @@ class MealPlan {
     String? weekStart,
     bool? isCurrent,
     List<Meal>? meals,
+    List<String>? preferences,
     String? updatedAt,
     int? version,
   }) {
@@ -35,6 +41,7 @@ class MealPlan {
       weekStart: weekStart ?? this.weekStart,
       isCurrent: isCurrent ?? this.isCurrent,
       meals: meals ?? this.meals,
+      preferences: preferences ?? this.preferences,
       updatedAt: updatedAt ?? this.updatedAt,
       version: version ?? this.version,
     );
@@ -56,6 +63,7 @@ class MealPlan {
         'weekStart': weekStart,
         'isCurrent': isCurrent,
         'meals': meals.map((e) => e.toJson()).toList(),
+        'preferences': preferences,
         'updatedAt': updatedAt,
         'version': version,
       };
@@ -66,6 +74,9 @@ class MealPlan {
         weekStart: (j['weekStart'] ?? '').toString(),
         isCurrent: (j['isCurrent'] ?? false) as bool,
         meals: Meal.listFromJson(j['meals'] as List<dynamic>?),
+        preferences: (j['preferences'] as List<dynamic>? ?? [])
+            .map((e) => e.toString())
+            .toList(),
         updatedAt: (j['updatedAt'] ?? '').toString(),
         version: (j['version'] ?? 0) as int,
       );

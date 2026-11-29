@@ -54,9 +54,9 @@ class AiParser {
     return Meal(
       id: _uuid.v4(),
       planId: planId,
-      dayOfWeek: (j['dayOfWeek'] ?? 0) as int,
-      mealType: (j['mealType'] ?? 'dinner').toString(),
-      order: (j['dayOfWeek'] ?? 0) as int,
+      dayOfWeek: _int(j['dayOfWeek'], fallback: 0),
+      mealType: mealTypeKey(j['mealType']),
+      order: _int(j['dayOfWeek'], fallback: 0),
       dishes: dishes,
       confirmed: false,
       updatedAt: _now(),
@@ -68,7 +68,8 @@ class AiParser {
         id: _uuid.v4(),
         name: (j['name'] ?? 'Be pavadinimo').toString(),
         kind: (j['kind'] ?? 'main').toString(),
-        covers: (j['covers'] ?? 1) as int,
+        // `as int` threw on "4" or 4.0 and lost the whole day.
+        covers: _int(j['covers'], fallback: 1).clamp(1, 99).toInt(),
         recipe: _parseRecipe(j['recipe']),
         notes: j['notes']?.toString(),
         updatedAt: _now(),
@@ -94,6 +95,98 @@ class AiParser {
       }
     }
     return Recipe(ingredients: ingredients, steps: steps);
+  }
+
+  /// Parse the short week outline `{"days":[{"dayOfWeek","meals":[{"mealType","name"}]}]}`
+  /// into a plan whose meals each hold one named main dish with no recipe
+  /// yet (status "Laukia" until the day is detailed).
+  MealPlan parseWeekOutline(String raw, {required int covers}) {
+    final plan = _emptyPlan('AI planas');
+    final map = _safeMap(raw);
+    if (map == null) return plan;
+    final meals = <Meal>[];
+    final days = map['days'];
+    if (days is List) {
+      for (final d in days) {
+        final dj = _asMap(d);
+        if (dj == null) continue;
+        final day = _int(dj['dayOfWeek']);
+        if (day < 0 || day > 6) continue;
+        final ml = dj['meals'];
+        if (ml is! List) continue;
+        var order = 0;
+        for (final m in ml) {
+          final mj = _asMap(m);
+          final name = mj?['name']?.toString().trim() ?? '';
+          if (mj == null || name.isEmpty) continue;
+          meals.add(Meal(
+            id: _uuid.v4(),
+            planId: plan.id,
+            dayOfWeek: day,
+            mealType: mealTypeKey(mj['mealType']),
+            order: order++,
+            dishes: [
+              Dish(
+                id: _uuid.v4(),
+                name: name,
+                kind: 'main',
+                covers: covers,
+                updatedAt: _now(),
+                version: 1,
+              ),
+            ],
+            updatedAt: _now(),
+            version: 1,
+          ));
+        }
+      }
+    }
+    return plan.copyWith(meals: meals, updatedAt: _now());
+  }
+
+  /// Parse one detailed day `{"meals":[{"mealType","dishes":[…]}]}` into
+  /// mealType → dishes.
+  Map<String, List<Dish>> parseDayMeals(String raw) {
+    final out = <String, List<Dish>>{};
+    final map = _safeMap(raw);
+    final list = map?['meals'];
+    if (list is! List) return out;
+    for (final e in list) {
+      final mj = _asMap(e);
+      if (mj == null) continue;
+      final type = mealTypeKey(mj['mealType']);
+      final dl = mj['dishes'];
+      if (dl is! List) continue;
+      final dishes = [
+        for (final d in dl)
+          if (_asMap(d) != null) _parseDish(_asMap(d)!),
+      ];
+      // Two entries for the same slot are merged, not overwritten.
+      if (dishes.isNotEmpty) (out[type] ??= []).addAll(dishes);
+    }
+    return out;
+  }
+
+  /// The app's slot keys are English (breakfast, lunch, dinner, snack). A
+  /// model writing in Lithuanian may answer "pusryčiai" or "Vakarienė";
+  /// without this the day got extra slots and its planned ones stayed empty.
+  static String mealTypeKey(dynamic raw) {
+    final t = (raw ?? '').toString().trim().toLowerCase();
+    if (t.isEmpty) return 'dinner';
+    if (t.startsWith('pusry') || t == 'breakfast') return 'breakfast';
+    if (t.startsWith('piet') || t == 'lunch') return 'lunch';
+    if (t.startsWith('vakar') || t == 'dinner') return 'dinner';
+    if (t.startsWith('užkand') || t.startsWith('uzkand') || t == 'snack') {
+      return 'snack';
+    }
+    return t;
+  }
+
+  int _int(dynamic v, {int fallback = -1}) {
+    if (v is int) return v;
+    if (v is num) return v.round();
+    final s = v?.toString().trim() ?? '';
+    return int.tryParse(s) ?? double.tryParse(s)?.round() ?? fallback;
   }
 
   /// Parse one dish for the "plan for the remaining" flow.
@@ -170,6 +263,17 @@ class AiParser {
     try {
       return jsonDecode(text);
     } catch (_) {
+      // Some models add a sentence around the JSON: take the outermost
+      // object or array.
+      for (final (open, close) in [('{', '}'), ('[', ']')]) {
+        final a = text.indexOf(open);
+        final b = text.lastIndexOf(close);
+        if (a >= 0 && b > a) {
+          try {
+            return jsonDecode(text.substring(a, b + 1));
+          } catch (_) {}
+        }
+      }
       return null;
     }
   }
