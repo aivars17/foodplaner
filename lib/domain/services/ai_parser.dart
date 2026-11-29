@@ -72,6 +72,7 @@ class AiParser {
         covers: _int(j['covers'], fallback: 1).clamp(1, 99).toInt(),
         recipe: _parseRecipe(j['recipe']),
         notes: j['notes']?.toString(),
+        kcal: Dish.parseKcal(j['kcal']),
         updatedAt: _now(),
         version: 1,
       );

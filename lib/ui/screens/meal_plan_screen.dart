@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../app.dart';
 import '../../domain/models/dish.dart';
 import '../../domain/models/meal_plan.dart';
+import '../../domain/services/kcal_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/stalas.dart';
 import 'dish_editor_screen.dart';
@@ -268,6 +269,7 @@ class _WeekView extends StatelessWidget {
                 if (dish.isMain) dish.name,
           ],
           store.dayStatus(d),
+          kcal: store.dayKcal(d).hasAny ? store.dayKcal(d).perPerson : null,
         ),
     ];
     final waiting = days
@@ -333,6 +335,10 @@ class _DayView extends StatelessWidget {
             StatusBadge(status: status),
           ],
         ),
+        if (hasDishes) ...[
+          const SizedBox(height: Space.s1),
+          DayKcalLine(kcal: store.dayKcal(day)),
+        ],
         const SizedBox(height: Space.s3),
         if (store.aiConfigured)
           Wrap(
@@ -508,11 +514,15 @@ class _MealTile extends StatelessWidget {
 
   String _dishMeta(Dish dish, List<String> onHand, bool generating) {
     final ings = dish.recipe.ingredients;
+    final String base;
     if (ings.isEmpty) {
-      return generating ? 'Receptas kuriamas…' : 'Recepto dar nėra';
+      base = generating ? 'Receptas kuriamas…' : 'Recepto dar nėra';
+    } else {
+      final have = ings.where((i) => haveProduct(i.name, onHand)).length;
+      base = '${ings.length} produktai · ${dish.recipe.steps.length} žingsniai · turime $have';
     }
-    final have = ings.where((i) => haveProduct(i.name, onHand)).length;
-    return '${ings.length} produktai · ${dish.recipe.steps.length} žingsniai · turime $have';
+    final kcal = dish.kcal;
+    return kcal == null ? base : '$base · ${formatKcal(kcal)} kcal/porc.';
   }
 
   Future<void> _confirmDelete(BuildContext context) async {
@@ -546,6 +556,40 @@ class _MealTile extends StatelessWidget {
     } catch (e) {
       if (context.mounted) showMessage(context, AppStore.describeError(e));
     }
+  }
+}
+
+/// "Dienos kcal: ~2 100 žmogui · 8 400 visai šeimai" under the day title.
+class DayKcalLine extends StatelessWidget {
+  final DayKcal kcal;
+  const DayKcalLine({super.key, required this.kcal});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final String text;
+    if (!kcal.hasAny) {
+      text = 'Dienos kcal: nenurodyta';
+    } else if (kcal.people <= 1) {
+      text = 'Dienos kcal: ${formatKcal(kcal.total)}';
+    } else {
+      text = 'Dienos kcal: ~${formatKcal(kcal.perPerson)} žmogui · '
+          '${formatKcal(kcal.total)} visai šeimai';
+    }
+    final missing = kcal.hasAny && kcal.missing > 0
+        ? ' (be kcal: ${kcal.missing} patiek.)'
+        : '';
+    return Row(
+      children: [
+        Icon(Icons.local_fire_department_outlined, size: 16, color: t.inkMuted),
+        const SizedBox(width: Space.s1),
+        Expanded(
+          child: Text('$text$missing',
+              style: context.text.bodySmall?.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()])),
+        ),
+      ],
+    );
   }
 }
 

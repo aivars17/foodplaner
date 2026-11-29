@@ -59,6 +59,7 @@ class _DishEditorScreenState extends State<DishEditorScreen> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _name;
   late final TextEditingController _covers;
+  late final TextEditingController _kcal;
   late final TextEditingController _notes;
   late String _kind;
   final _ingredients = <_IngredientRow>[];
@@ -73,6 +74,7 @@ class _DishEditorScreenState extends State<DishEditorScreen> {
     _name = TextEditingController(text: d?.name ?? '');
     _covers = TextEditingController(
         text: '${d?.covers ?? (widget.defaultCovers > 0 ? widget.defaultCovers : 1)}');
+    _kcal = TextEditingController(text: d?.kcal == null ? '' : '${d!.kcal}');
     _notes = TextEditingController(text: d?.notes ?? '');
     _kind = d?.kind == 'side' ? 'side' : 'main';
     for (final i in d?.recipe.ingredients ?? const <Ingredient>[]) {
@@ -90,6 +92,7 @@ class _DishEditorScreenState extends State<DishEditorScreen> {
   void dispose() {
     _name.dispose();
     _covers.dispose();
+    _kcal.dispose();
     _notes.dispose();
     for (final r in _ingredients) {
       r.dispose();
@@ -124,6 +127,7 @@ class _DishEditorScreenState extends State<DishEditorScreen> {
       covers: int.tryParse(_covers.text.trim()) ?? 1,
       recipe: Recipe(ingredients: ingredients, steps: steps),
       notes: notes.isEmpty ? null : notes,
+      kcal: Dish.parseKcal(_kcal.text),
       updatedAt: DateTime.now().toUtc().toIso8601String(),
       version: (widget.dish?.version ?? 0) + 1,
     );
@@ -181,6 +185,20 @@ class _DishEditorScreenState extends State<DishEditorScreen> {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _kcal,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'kcal vienai porcijai (nebūtina)',
+                helperText: 'Dienos suma skaičiuojama: kcal × žmonių skaičius',
+              ),
+              validator: (v) {
+                final text = v?.trim() ?? '';
+                if (text.isEmpty) return null;
+                return Dish.parseKcal(text) == null ? 'Įveskite skaičių, pvz. 450' : null;
+              },
             ),
             const SizedBox(height: 20),
             Text('Ingredientai', style: bold),
