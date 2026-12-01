@@ -258,6 +258,8 @@ def check_lint(xml_path: str) -> Report:
             r.error("Play Policy: " + text)
         elif severity in ("Error", "Fatal"):
             r.error(text)
+        elif len(r.info) < 20:
+            r.note(text)
     r.note(
         f"Play Policy radiniai: {policy}; visi lint radiniai: "
         + (", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "nėra")

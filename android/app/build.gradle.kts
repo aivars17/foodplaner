@@ -21,6 +21,11 @@ android {
         abortOnError = false
         xmlReport = true
         htmlReport = true
+        // insights-lint 0.1.5 LoginCredentials detector crashes under AGP 9
+        // module analysis (LintError, "called getMainProject()"); the vendor's
+        // suggested workaround is to disable it. The app has no sign-in, so the
+        // Login Credentials policy does not apply yet. Re-enable when fixed.
+        disable += "LoginCredentials"
     }
 
     defaultConfig {
