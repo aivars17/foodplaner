@@ -1,9 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  FoodPlaner talks plain HTTP to LAN-only services: Ollama
-  (default http://192.168.8.109:11434) and the optional sync server. Both
-  addresses are user-configurable in Settings, so cleartext is allowed for any
-  host rather than a single IP. Nothing in the app talks to the public internet.
+  FoodPlaner talks plain HTTP to LAN services: Ollama (default
+  http://192.168.8.109:11434) and the optional sync server. Both addresses are
+  user-configurable in Settings, and network security config cannot express
+  "private IP ranges", so cleartext is allowed for any host. The Claude API is
+  reached over HTTPS.
+
+  This file is the only place cleartext is enabled; the manifest no longer sets
+  android:usesCleartextTraffic (Play check, Trello #19). CI reports this
+  base-config as a warning until it is narrowed to specific hosts.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true">
