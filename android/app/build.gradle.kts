@@ -14,6 +14,15 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // Play checks (Trello #19): CI reads lint-results-release.xml and decides
+    // with tool/ci/play_checks.py, so lint itself never aborts the build.
+    lint {
+        checkDependencies = false
+        abortOnError = false
+        xmlReport = true
+        htmlReport = true
+    }
+
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.foodplaner.foodplaner"
@@ -46,4 +55,12 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // Play Policy Insights lint (Trello #19). CI passes the latest version with
+    // -PplayPolicyInsightsVersion=<v>; local builds skip it.
+    providers.gradleProperty("playPolicyInsightsVersion").orNull?.let { version ->
+        lintChecks("com.google.play.policy.insights:insights-lint:$version")
+    }
 }
