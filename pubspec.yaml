@@ -1,7 +1,9 @@
 name: foodplaner
 description: Savaitės maisto planavimas su AI (Ollama) ir LAN sinchronizacija.
 publish_to: 'none'
-version: 0.1.0+1
+# CI sets versionName = MAJOR.MINOR.<run_number> and versionCode = <run_number>
+# (Trello #18). Only MAJOR.MINOR here is used; bump it by hand for big releases.
+version: 1.0.0+1
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
