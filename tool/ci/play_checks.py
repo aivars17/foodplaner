@@ -33,6 +33,9 @@ MIN_TARGET_SDK = 36
 # is reviewed and added here.
 EXPORTED_ALLOWLIST = {
     "com.foodplaner.foodplaner.MainActivity",
+    # AndroidX (via Flutter): baseline profile installer, callable only by
+    # holders of android.permission.DUMP (adb / system).
+    "androidx.profileinstaller.ProfileInstallReceiver",
 }
 
 # 16 KB page size: every LOAD segment of 64-bit native libraries must be
@@ -129,7 +132,8 @@ def check_manifest(text: str) -> Report:
             name = attr(el, "name") or "?"
             if name.startswith("."):
                 name = package + name
-            exported.append(name)
+            guard = attr(el, "permission")
+            exported.append(f"{name} ({guard})" if guard else name)
             if name not in EXPORTED_ALLOWLIST:
                 r.error(
                     f'{tag} {name} exported="true", bet jo nėra baltajame sąraše '
